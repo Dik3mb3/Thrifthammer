@@ -141,6 +141,13 @@ QUERY_OVERRIDES = {
     # distinctive keywords surfaces the cheapest genuine listing at Best
     # Match #1 instead.
     'BOOK-AOS-008:softback': '9781804079669 Gotrek Maleneth Omnibus -bundle -lot',
+    # Armageddon: Season of Fire (hardback) -- the ISBN query (9781836093800)
+    # only ever returned two results: a cheap PAPERBACK titled "(Pb)" (item
+    # 860098332985, now blocked) and an $80 "Hardcover New Unread (Please
+    # Read)" listing. A hardcover-worded query without the ISBN also surfaces
+    # the genuine $38.99 hardback. The "-pb -paperback" terms keep the cheap
+    # paperback out of the hardback row.
+    'BOOK-40K-006:hardback': 'Armageddon Season of Fire Black Library hardcover -pb -paperback -bundle -lot',  # item 800792420098, $38.99
 }
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -216,6 +223,31 @@ _BOOK_BITS_KEYWORDS = {
 def _title_words(title):
     """Lowercase word-tokenise a listing title for keyword-set matching (strips punctuation)."""
     return set(re.findall(r"[a-z']+", title.lower()))
+
+
+def _legacy_item_id(item_id):
+    """Return the numeric legacy item ID from a Browse API id ("v1|<legacy>|0"), or the id unchanged."""
+    parts = (item_id or '').split('|')
+    return parts[1] if len(parts) == 3 else (item_id or '')
+
+
+def _drop_blocked_item_ids(items, product):
+    """
+    Drop search results whose eBay item ID is blocked on the product.
+
+    A pure-digit token in Product.ebay_negative_keywords is an eBay item ID
+    to block, exactly as the miniature matcher treats it (see
+    EbayBrowseAPI._is_valid_result): item IDs never appear in listing
+    titles, so appending "-860098332985" to the eBay query does nothing and
+    the blocked listing kept winning on price. This is the local check that
+    makes "block the current listing" work for books (US and UK). Other
+    negative keywords are untouched: they still go into the query as before.
+    """
+    raw_negatives = getattr(product, 'ebay_negative_keywords', '') or ''
+    blocked = {token for token in shlex.split(raw_negatives) if token.isdigit()}
+    if not blocked:
+        return items
+    return [it for it in items if _legacy_item_id(it['item_id']) not in blocked]
 
 
 def _pick_winner(items, ebay_api, stdout=None, trust_best_match=False):
@@ -434,6 +466,8 @@ class Command(BaseCommand):
                 errors += 1
                 time.sleep(delay)
                 continue
+
+            items = _drop_blocked_item_ids(items, product)
 
             if debug:
                 self.stdout.write(f'  query: "{query}" -> {len(items)} result(s)')

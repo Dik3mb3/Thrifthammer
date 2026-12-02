@@ -106,7 +106,8 @@ def _debug_search(ebay_api, product, stdout, style):
     raw_negatives = getattr(product, 'ebay_negative_keywords', '') or ''
     extra_negatives = shlex.split(raw_negatives) if raw_negatives else None
     allow_3d = getattr(product, 'ebay_allow_3d', False)
-    query = EbayBrowseAPI._build_search_query(search_name, extra_negatives, allow_3d)
+    allow_cards = EbayBrowseAPI._allows_cards(product)
+    query = EbayBrowseAPI._build_search_query(search_name, extra_negatives, allow_3d, allow_cards)
     stdout.write(f'    DEBUG query: "{query}"')
 
     try:

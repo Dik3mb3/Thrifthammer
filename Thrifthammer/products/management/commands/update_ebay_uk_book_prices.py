@@ -67,7 +67,7 @@ from django.db import InterfaceError, OperationalError, connection
 
 from prices.models import BookFormatPrice
 from products.ebay_api_client_uk import EbayAPIError, EbayBrowseAPIUK
-from products.management.commands.update_ebay_book_prices import _pick_winner
+from products.management.commands.update_ebay_book_prices import _drop_blocked_item_ids, _pick_winner
 from products.management.commands.update_ebay_uk_prices import _add_epn_params_uk
 from products.models import Retailer
 
@@ -173,6 +173,8 @@ def _local_negative_filter(items, product):
     raw_negatives = getattr(product, 'ebay_negative_keywords', '') or ''
     if not raw_negatives:
         return items
+    # Pure-digit negatives are eBay item IDs to block (they never appear in a title).
+    items = _drop_blocked_item_ids(items, product)
     phrases = [p.strip().lower() for p in shlex.split(raw_negatives) if p.strip()]
     if not phrases:
         return items

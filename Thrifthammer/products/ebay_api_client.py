@@ -164,6 +164,10 @@ class EbayBrowseAPI:
              keyword presence as a secondary accuracy filter
           6. Return first valid match
 
+        Out-of-print products (Product.uses_market_price True) also try New copies
+        with CALCULATED shipping, then USED copies (fixed, then calculated
+        shipping), when the plain New search has no valid match.
+
         Args:
             product: Product model instance with .name and .gw_sku fields.
 
@@ -190,6 +194,7 @@ class EbayBrowseAPI:
         extra_negatives = shlex.split(raw_negatives) if raw_negatives else None
 
         allow_3d = getattr(product, 'ebay_allow_3d', False)
+        allow_cards = self._allows_cards(product)
 
         # ── ISBN / edition-anchored tiers ───────────────────────────────────
         # Rules books that get reprinted at each new game edition (Codexes,
@@ -224,7 +229,7 @@ class EbayBrowseAPI:
                 logger.debug('[ebay] ISBN tier found nothing for "%s", trying edition tier', isbn_query)
 
         if not items and current_edition:
-            edition_query = self._build_search_query(search_name, extra_negatives, allow_3d)
+            edition_query = self._build_search_query(search_name, extra_negatives, allow_3d, allow_cards)
             edition_query += f' "{current_edition} Edition"'
             items = self.search_items(edition_query, max_results=10)
             if items:
@@ -233,18 +238,29 @@ class EbayBrowseAPI:
                 logger.debug('[ebay] Edition tier found nothing for "%s", falling back to plain query', edition_query)
 
         if not items:
-            query = self._build_search_query(search_name, extra_negatives, allow_3d)
+            query = self._build_search_query(search_name, extra_negatives, allow_3d, allow_cards)
             items = self.search_items(query, max_results=10)
-
-        if not items:
-            logger.debug('[ebay] No results for "%s"', query)
-            return self._find_calculated_fallback(product, query)
 
         valid_items = [item for item in items if self._is_valid_result(item, product)]
 
+        # Out-of-print games (Product.uses_market_price: no MSRP, priced by the
+        # Average Market Price) are rarely on sale new. Order of preference:
+        # new (fixed shipping), new (calculated shipping), used (fixed shipping),
+        # used (calculated shipping). Every candidate goes through the same
+        # validation, and a new copy always beats a used one.
+        out_of_print = bool(getattr(product, 'uses_market_price', False))
+        if not valid_items and out_of_print:
+            new_match = self._find_calculated_fallback(product, query, conditions='NEW')
+            if new_match:
+                return new_match
+            items = self.search_items(query, max_results=10, conditions='USED')
+            valid_items = [item for item in items if self._is_valid_result(item, product)]
+
         if not valid_items:
             logger.debug('[ebay] No valid match for "%s"', product.name)
-            return self._find_calculated_fallback(product, query)
+            return self._find_calculated_fallback(
+                product, query, conditions='USED' if out_of_print else 'NEW',
+            )
 
         # Validate all results, then pick the best one.
         # Strategy: trust Best Match's #1 result for product identity, but
@@ -346,7 +362,20 @@ class EbayBrowseAPI:
     # package weight on CALCULATED shipping. See _find_calculated_fallback.
     _CALCULATED_FALLBACK_CEILING = Decimal('1.25')
 
-    def _find_calculated_fallback(self, product, query):
+    @staticmethod
+    def _allows_cards(product):
+        """
+        True when the product's allowed title words include "cards".
+
+        Products literally named "... Cards" (Blitz Bowl Dark Elf Player Cards)
+        need the search itself to stop excluding "cards"; the validator already
+        lets the word through via ebay_allowed_title_words. Only "cards" is
+        honoured here, so no other boilerplate exclusion changes.
+        """
+        raw_allowed = getattr(product, 'ebay_allowed_title_words', '') or ''
+        return 'cards' in shlex.split(raw_allowed.lower())
+
+    def _find_calculated_fallback(self, product, query, conditions='NEW'):
         """
         Last-resort match when no FIXED-shipping listing validates.
 
@@ -374,20 +403,33 @@ class EbayBrowseAPI:
         shipping alone pushed the total over) -- zero wrong-product
         mismatches observed either side of the line.
 
+        Out-of-print products (Product.uses_market_price) have no MSRP by
+        design, so for them the fallback runs with no ceiling: the listing
+        still passes every title/bits/price-range check in _is_valid_result and
+        its real shipping is resolved before it is trusted. A flagged product
+        that does have an MSRP keeps the ceiling.
+
         Args:
-            product: Product model instance (msrp is required; a product
-                     with no MSRP is skipped entirely -- there is nothing
-                     to validate the ceiling against).
-            query:   Already-built search query string, reused from the
-                     primary FIXED-shipping search.
+            product:    Product model instance. A product with no MSRP is
+                        skipped entirely unless it is an out-of-print
+                        (uses_market_price) product -- otherwise there is
+                        nothing to validate the ceiling against.
+            query:      Already-built search query string, reused from the
+                        primary FIXED-shipping search.
+            conditions: 'NEW' (default) or 'USED' -- the item-condition filter,
+                        passed to search_items().
 
         Returns:
             Same dict shape as find_best_match_for_product(), or None.
         """
-        if not product.msrp or product.msrp <= 0:
+        msrp = getattr(product, 'msrp', None)
+        has_msrp = bool(msrp and msrp > 0)
+        if not has_msrp and not getattr(product, 'uses_market_price', False):
             return None
 
-        items = self.search_items(query, max_results=10, allow_calculated=True)
+        items = self.search_items(
+            query, max_results=10, allow_calculated=True, conditions=conditions,
+        )
         calculated_items = [item for item in items if item['shipping'] is None]
         valid_items = [item for item in calculated_items if self._is_valid_result(item, product)]
 
@@ -404,14 +446,15 @@ class EbayBrowseAPI:
             return None
 
         total_cost = winner['price'] + real_shipping
-        ceiling = product.msrp * self._CALCULATED_FALLBACK_CEILING
-        if total_cost > ceiling:
-            logger.debug(
-                '[ebay] CALCULATED fallback rejected (total $%.2f > 125%% of '
-                'MSRP $%.2f = $%.2f): "%s"',
-                total_cost, product.msrp, ceiling, winner['title'][:60],
-            )
-            return None
+        if has_msrp:
+            ceiling = msrp * self._CALCULATED_FALLBACK_CEILING
+            if total_cost > ceiling:
+                logger.debug(
+                    '[ebay] CALCULATED fallback rejected (total $%.2f > 125%% of '
+                    'MSRP $%.2f = $%.2f): "%s"',
+                    total_cost, msrp, ceiling, winner['title'][:60],
+                )
+                return None
 
         winner['shipping']   = real_shipping
         winner['total_cost'] = total_cost
@@ -520,13 +563,14 @@ class EbayBrowseAPI:
         except InvalidOperation:
             return Decimal('0')
 
-    def search_items(self, keywords, max_results=10, allow_calculated=False):
+    def search_items(self, keywords, max_results=10, allow_calculated=False, conditions='NEW'):
         """
         Search eBay US for items matching keywords using the Browse API.
 
         Filters applied:
           - buyingOptions: FIXED_PRICE (no auctions)
-          - conditions: NEW
+          - conditions: NEW (default) or USED (only find_best_match_for_product's
+            used-copy pass for Average Market Price products asks for USED)
           - itemLocationCountry: US
         Marketplace: EBAY_US (USD prices)
         Sort: Best Match (eBay default relevance — full sealed kits from
@@ -536,14 +580,19 @@ class EbayBrowseAPI:
             keywords:         Search query string.
             max_results:      Number of results to request (max 200).
             allow_calculated: Passed through to _parse_item() -- see there.
+            conditions:       'NEW' (default) or 'USED' -- the eBay item-condition filter.
 
         Returns:
             List of parsed item dicts, or empty list on no results.
 
         Raises:
+            ValueError: If conditions is not 'NEW' or 'USED'.
             EbayAPIError: If eBay returns an API-level error.
             RuntimeError: On network errors or daily limit approaching.
         """
+        if conditions not in ('NEW', 'USED'):
+            raise ValueError(f"conditions must be 'NEW' or 'USED', got {conditions!r}")
+
         if self.api_calls_made >= DAILY_CALL_SAFETY_LIMIT:
             raise RuntimeError(
                 f'Approaching eBay daily call limit '
@@ -556,7 +605,7 @@ class EbayBrowseAPI:
             'q':           keywords,
             'filter':      (
                 'buyingOptions:{FIXED_PRICE},'
-                'conditions:{NEW},'
+                f'conditions:{{{conditions}}},'
                 'itemLocationCountry:US'
             ),
             # No 'sort' parameter → eBay "Best Match" (default relevance ranking).
@@ -799,7 +848,7 @@ class EbayBrowseAPI:
         return query
 
     @staticmethod
-    def _build_search_query(product_name, extra_negatives=None, allow_3d=False):
+    def _build_search_query(product_name, extra_negatives=None, allow_3d=False, allow_cards=False):
         """
         Build an optimised eBay search query from a product name.
 
@@ -827,6 +876,10 @@ class EbayBrowseAPI:
                              flag (set manually, never auto-detected) that skips the
                              default -"3D" exclusion for products whose own official
                              name contains "3D", making that exclusion self-defeating.
+            allow_cards:     True when the product's ebay_allowed_title_words include
+                             "cards" (see _allows_cards): drops the global -cards
+                             exclusion for products literally named "... Cards".
+                             -datacards stays in the query.
 
         Returns:
             Clean search query string with negative keyword suffixes.
@@ -879,7 +932,11 @@ class EbayBrowseAPI:
         # eBay query level prevents card sets from winning the best-price match over
         # the actual miniature box.
         if not is_citadel:
-            query = f'{query.strip()} -bits -bitz -sprue -parts -decor -cards -datacards -"ny rangers" -"D&D" -5e -printing'
+            cards_negative = '' if allow_cards else ' -cards'
+            query = (
+                f'{query.strip()} -bits -bitz -sprue -parts -decor{cards_negative} '
+                f'-datacards -"ny rangers" -"D&D" -5e -printing'
+            )
             if not allow_3d:
                 query += ' -"3D"'
 
