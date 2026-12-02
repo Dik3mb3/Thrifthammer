@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Relay logic for the "Update eBay Prices" GitHub workflow (standard library only).
+Relay logic for the "Update eBay Prices" and "Update eBay UK Prices" GitHub workflows
+(standard library only).
 
 Why this exists: GitHub's cron scheduler is best effort. For this repository it fires
 only 2 to 5 of the 8 daily slots and starts them 1 to 3 hours late, but a run started
 through workflow_dispatch begins within seconds. The relay therefore lets every run
-start the NEXT slice itself, so the two catalogue halves alternate every 3 hours no
-matter what the scheduler does. The cron lines stay in the workflow as a watchdog that
-restarts the chain if it ever breaks.
+start the NEXT slice itself, so the two catalogue halves alternate at a fixed spacing
+(US: every 3 hours, UK: every 6 hours) no matter what the scheduler does. The cron lines
+stay in the workflow as a watchdog that restarts the chain if it ever breaks. Which
+workflow a run belongs to comes from RELAY_WORKFLOW_FILE (see WORKFLOW_SETTINGS).
 
 Two sub-commands, called from two small jobs of the workflow:
 
@@ -15,7 +17,7 @@ Two sub-commands, called from two small jobs of the workflow:
          already active (the chain is alive), so GitHub's late cron never duplicates a
          slice or wastes eBay API calls. Manual runs always go ahead.
   relay  runs after the price update (success or failure, not when cancelled). It waits
-         until `gap` minutes after this run started (3 hours by default), then
+         until `gap` minutes after this run started (the workflow's default spacing), then
          dispatches the other slice with relay=true. It never dispatches when another
          run is active, and it stops by itself when relay_hops reaches 0 (used to test).
 
@@ -30,21 +32,32 @@ import subprocess
 import sys
 import time
 
-WORKFLOW_FILE = 'update-ebay-prices.yml'
-
-# cron string -> catalogue slice. Must match the "Pick catalogue slice" step of the
-# workflow; products/test_ebay_relay.py checks both against the real workflow file.
-SCHEDULE_SLICES = {
-    '10 0,6,12,18 * * *': '1/2',
-    '10 3,9,15,21 * * *': '2/2',
+# One script serves both eBay workflows. A workflow names itself through the
+# RELAY_WORKFLOW_FILE environment variable; unset means the US workflow, as before.
+# Per workflow: the cron string -> catalogue slice map (must match the "Pick catalogue
+# slice" step of that workflow; products/test_ebay_relay.py checks both against the real
+# workflow files) and the default minutes between two slice starts.
+WORKFLOW_SETTINGS = {
+    'update-ebay-prices.yml': (
+        {'10 0,6,12,18 * * *': '1/2', '10 3,9,15,21 * * *': '2/2'},
+        180,  # a slice every 3 hours: every product refreshed 4 times a day
+    ),
+    'update-ebay-uk-prices.yml': (
+        {'40 1,13 * * *': '1/2', '40 7,19 * * *': '2/2'},
+        360,  # a slice every 6 hours: 4 runs a day, to fit the eBay 50,000 calls/day budget
+    ),
 }
+WORKFLOW_FILE = os.environ.get('RELAY_WORKFLOW_FILE', 'update-ebay-prices.yml')
+if WORKFLOW_FILE not in WORKFLOW_SETTINGS:
+    sys.exit(f'Unknown RELAY_WORKFLOW_FILE "{WORKFLOW_FILE}"; expected one of {sorted(WORKFLOW_SETTINGS)}')
+SCHEDULE_SLICES, DEFAULT_GAP_MINUTES = WORKFLOW_SETTINGS[WORKFLOW_FILE]
 OTHER_SLICE = {'1/2': '2/2', '2/2': '1/2'}
 
 ACTIVE_STATUSES = frozenset({'queued', 'in_progress', 'waiting', 'pending', 'requested'})
 # Only runs created in the last 8 hours count as "active": a run can never legitimately
 # last longer, and this ignores runs that are stuck in "queued" forever.
 ACTIVE_WINDOW_SECONDS = 8 * 3600
-DEFAULT_GAP_MINUTES, MIN_GAP_MINUTES, MAX_GAP_MINUTES = 180, 1, 360
+MIN_GAP_MINUTES, MAX_GAP_MINUTES = 1, 360  # 360 = GitHub's 6 hour limit for one job
 # A scheduled run that stands down is over in seconds; if an "active" run is seen at hand-over
 # time, look once more after this pause before concluding that a real successor exists.
 BUSY_RECHECK_SECONDS = 45
@@ -193,7 +206,7 @@ def cmd_gate(env=None, now=None, runs_fn=None):
 
 
 def cmd_relay(env=None, runs_fn=None, started_fn=None, sleep=time.sleep, now_fn=time.time):
-    """The `relay` sub-command: wait for the 3-hour mark, then start the other slice."""
+    """The `relay` sub-command: wait for the spacing mark (3 h US, 6 h UK), then start the other slice."""
     env = os.environ if env is None else env
     repo, run_id = env['GH_REPO'], env['RUN_ID']
     shard = shard_for(env.get('EVENT_NAME', ''), env.get('SCHEDULE', ''), env.get('INPUT_SHARD', ''))

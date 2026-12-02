@@ -3,17 +3,23 @@ name: Update eBay UK Prices
 on:
   schedule:
     # All times UTC. Same 2-slice split by product id as the US workflow (see
-    # the "Pick catalogue slice" step below): each slice runs every 6 hours, so
-    # every product is refreshed 4x/day but each run covers about half the
-    # products and finishes well inside the 135-minute timeout. A full pass used
-    # to run past the timeout and get cancelled, leaving the tail of the
-    # catalogue (alphabetically late gw_sku) un-refreshed.
-    # Offset 90 minutes after the US scraper so the two scrapers' API usage
-    # doesn't spike in the same window (both share the same eBay per-day call
-    # budget). Every cron line below MUST be mapped in the slice step;
-    # products/test_ebay_sharding.py checks that.
-    - cron: '40 1,7,13,19 * * *'   # slice 1/2
-    - cron: '40 4,10,16,22 * * *'  # slice 2/2
+    # the "Pick catalogue slice" step below). The UK runs 4 times a day: each
+    # slice every 12 hours, so every product is refreshed twice a day, and each
+    # run covers about half the products and finishes well inside its timeout.
+    # Eight runs a day would push eBay's 50,000 calls/day budget (shared with the
+    # US scraper) about 30% over; four fits within a few percent.
+    #
+    # GitHub's scheduler is best effort: for this repository it starts only a few
+    # of the scheduled slots a day and hours late, while a run started by
+    # workflow_dispatch begins within seconds. So the cron lines are only a
+    # WATCHDOG: every run starts the next slice itself 6 hours after it began
+    # (the `relay` job, logic in .github/scripts/ebay_relay.py), and a scheduled
+    # run that finds another run already active stands down (the `gate` job). If
+    # the chain ever breaks, the next cron that GitHub does fire restarts it.
+    # Every cron line below MUST be mapped in the slice step;
+    # products/test_ebay_sharding.py and products/test_ebay_relay.py check that.
+    - cron: '40 1,13 * * *'   # slice 1/2
+    - cron: '40 7,19 * * *'   # slice 2/2
   workflow_dispatch:
     # Allow manual trigger from GitHub Actions tab
     inputs:
@@ -41,12 +47,62 @@ on:
         description: 'Only one slice of the catalogue, as K/N split by product id (e.g. 1/2 = first half, 2/2 = second half). Leave blank for all.'
         type: string
         default: ''
+      relay:
+        description: 'Keep the 6-hourly relay going: after this run, start the other slice 6 hours after this one began. Needs shard 1/2 or 2/2 and no filters.'
+        type: boolean
+        default: false
+      relay_gap_minutes:
+        description: '[Relay] Minutes between two slice starts (blank = 360). Only lowered when testing.'
+        type: string
+        default: ''
+      relay_hops:
+        description: '[Relay] Stop after this many more hand-overs (blank = unlimited). Only used when testing.'
+        type: string
+        default: ''
+
+# actions: write lets the relay job start the next run with the built-in token.
+permissions:
+  contents: read
+  actions: write
 
 jobs:
+  gate:
+    name: Relay gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.decide.outputs.go }}
+      relay: ${{ steps.decide.outputs.relay }}
+    steps:
+      - name: Checkout the relay script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Decide whether this run goes ahead
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_SHARD: ${{ github.event.inputs.shard }}
+          INPUT_RELAY: ${{ github.event.inputs.relay }}
+          INPUT_SKUS: ${{ github.event.inputs.skus }}
+          INPUT_BATCH_TAG: ${{ github.event.inputs.batch_tag }}
+          INPUT_CATEGORY: ${{ github.event.inputs.category }}
+          RELAY_WORKFLOW_FILE: update-ebay-uk-prices.yml
+        run: python3 .github/scripts/ebay_relay.py gate
+
   update-uk-prices:
     name: eBay UK Price Update
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 135
+    # A UK slice takes 41 to 129 minutes today; the cap leaves headroom and stays far
+    # below the 360-minute relay spacing, so a slow run can never push the chain off schedule.
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: ./Thrifthammer
@@ -79,8 +135,8 @@ jobs:
           SHARD=""
           if [ "$EVENT_NAME" = "schedule" ]; then
             case "$SCHEDULE" in
-              '40 1,7,13,19 * * *') SHARD="1/2" ;;
-              '40 4,10,16,22 * * *') SHARD="2/2" ;;
+              '40 1,13 * * *') SHARD="1/2" ;;
+              '40 7,19 * * *') SHARD="2/2" ;;
               *) echo "No catalogue slice is mapped to schedule '$SCHEDULE'."; exit 1 ;;
             esac
           else
@@ -148,3 +204,35 @@ jobs:
           DJANGO_DEBUG: 'False'
           RAILWAY_ENVIRONMENT: production
         run: python manage.py clear_cache
+
+  relay:
+    name: Start the next slice
+    needs: [gate, update-uk-prices]
+    # Runs after the update whether it succeeded or failed (a failed slice must not stop
+    # the chain), but not when the run was cancelled (cancelling is the stop button).
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'true' && needs.gate.outputs.relay == 'true' }}
+    runs-on: ubuntu-latest
+    # Waits for the 6-hour mark (the update itself takes 41 to 129 minutes), then starts the
+    # next slice. 360 is GitHub's per-job maximum and the longest possible wait is just under it.
+    timeout-minutes: 360
+    steps:
+      - name: Checkout the relay script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Wait for the next slot, then start the other slice
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_SHARD: ${{ github.event.inputs.shard }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit }}
+          INPUT_GAP: ${{ github.event.inputs.relay_gap_minutes }}
+          INPUT_HOPS: ${{ github.event.inputs.relay_hops }}
+          RELAY_WORKFLOW_FILE: update-ebay-uk-prices.yml
+        run: python3 .github/scripts/ebay_relay.py relay
