@@ -84,6 +84,12 @@ urlpatterns = [
         'factions/adeptus-custodes/',
         RedirectView.as_view(url='/factions/custodes/', permanent=True),
     ),
+    # Fyreslayers was merged into the new Age of Sigmar faction Khazalite Holds
+    # (2026-11-21). Keep the old faction page's search ranking by redirecting it.
+    path(
+        'factions/fyreslayers/',
+        RedirectView.as_view(url='/factions/khazalite-holds/', permanent=True),
+    ),
     # ─────────────────────────────────────────────────────────────────────────
     path(_ADMIN_URL, admin.site.urls),
     path('', home, name='home'),
