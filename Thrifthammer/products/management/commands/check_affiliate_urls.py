@@ -6,6 +6,7 @@ Checks every CurrentPrice URL for the correct affiliate identifier:
   eBay (US)    — campid= (EPN campaign ID) + mkcid=1
   eBay UK      — campid= (separate EPN UK campaign ID) + mkcid=1
   Noble Knight — ?awid=1576
+  Newtype      — ?ref=thxtgaho (Gundam prices only; stored in gundam.CurrentPrice)
 
 Games Workshop and Miniature Market have no affiliate programmes and
 are intentionally skipped.
@@ -22,6 +23,7 @@ Usage:
   python manage.py check_affiliate_urls --retailer ebay
   python manage.py check_affiliate_urls --retailer ebay-uk
   python manage.py check_affiliate_urls --retailer noble-knight
+  python manage.py check_affiliate_urls --retailer newtype
 """
 
 import re
@@ -30,12 +32,14 @@ from urllib.parse import urlencode, urlparse, urlunparse, parse_qs
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from gundam.models import CurrentPrice as GundamCurrentPrice
 from prices.models import CurrentPrice
 
 # ── Affiliate identifiers ────────────────────────────────────────────────────
 
 AMAZON_TAG   = 'thrifthammer7-20'
 NK_AWID      = '1576'
+NEWTYPE_REF  = 'thxtgaho'   # GoAffPro referral code on every Newtype product URL
 # EPN static params — campid is appended separately from settings.
 # mkrid is the marketplace rotation ID and differs between US and UK.
 _EPN_STATIC     = 'mkcid=1&mkrid=711-53200-19255-0&toolid=10001&mkevt=1'
@@ -105,6 +109,20 @@ def _fix_nk(url):
     return urlunparse(parsed._replace(query=new_query))
 
 
+def _check_newtype(url):
+    """Return True if the Newtype URL carries the ThriftHammer ?ref= referral code."""
+    return parse_qs(urlparse(url).query).get('ref') == [NEWTYPE_REF]
+
+
+def _fix_newtype(url):
+    """Append or replace the ref param on a Newtype URL, keeping any other params."""
+    parsed = urlparse(url)
+    params = parse_qs(parsed.query, keep_blank_values=True)
+    params['ref'] = [NEWTYPE_REF]
+    new_query = urlencode({k: v[0] for k, v in params.items()})
+    return urlunparse(parsed._replace(query=new_query))
+
+
 # ── Command ──────────────────────────────────────────────────────────────────
 
 class Command(BaseCommand):
@@ -122,7 +140,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             '--retailer',
-            choices=['amazon', 'ebay', 'ebay-uk', 'noble-knight'],
+            choices=['amazon', 'ebay', 'ebay-uk', 'noble-knight', 'newtype'],
             default=None,
             help='Limit the check to one retailer slug.',
         )
@@ -230,6 +248,15 @@ class Command(BaseCommand):
             grand_fixed   += fixed
             grand_no_url  += no_url
 
+        # Newtype rows live in the Gundam price table, so they get their own pass.
+        if retailer_filter in (None, 'newtype'):
+            nt_total, nt_tagged, nt_missing, nt_fixed, nt_no_url = self._audit_newtype(apply)
+            grand_total   += nt_total
+            grand_tagged  += nt_tagged
+            grand_missing += nt_missing
+            grand_fixed   += nt_fixed
+            grand_no_url  += nt_no_url
+
         # Grand summary
         self.stdout.write('\n' + '─' * 60)
         self.stdout.write(
@@ -258,3 +285,45 @@ class Command(BaseCommand):
                 f'\n⚠ {grand_missing} URL(s) missing affiliate tags. '
                 'Run with --apply to fix.'
             ))
+
+    def _audit_newtype(self, apply):
+        """
+        Audit Newtype rows (gundam.CurrentPrice) for the ?ref= referral code.
+
+        Prints in the same format as the other retailers and returns
+        (total, tagged, missing, fixed, no_url) so handle() can add them to the totals.
+        """
+        self.stdout.write(self.style.MIGRATE_HEADING('\n── Newtype (newtype) ──'))
+        entries = (
+            GundamCurrentPrice.objects
+            .filter(retailer__slug='newtype')
+            .select_related('product', 'retailer')
+            .order_by('product__name')
+        )
+        total = entries.count()
+        tagged = missing = fixed = no_url = 0
+
+        for entry in entries:
+            url = entry.url or ''
+            if not url:
+                no_url += 1
+            elif _check_newtype(url):
+                tagged += 1
+            else:
+                missing += 1
+                self.stdout.write(self.style.WARNING(
+                    f'  [MISSING] {entry.product.name}\n    URL: {url[:90]}'
+                ))
+                new_url = _fix_newtype(url)
+                if apply and new_url != url:
+                    entry.url = new_url
+                    entry.save(update_fields=['url'])
+                    fixed += 1
+                    self.stdout.write(self.style.SUCCESS(f'    → FIXED: {new_url[:90]}'))
+
+        self.stdout.write(
+            f'  Total: {total}  |  Tagged: {tagged}  |  '
+            f'Missing: {missing}  |  No URL: {no_url}'
+            + (f'  |  Fixed: {fixed}' if apply else '')
+        )
+        return total, tagged, missing, fixed, no_url
