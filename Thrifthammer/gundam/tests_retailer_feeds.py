@@ -1,6 +1,6 @@
 """
 Tests for the Gundam catalogue-feed scrapers (Newtype, USA Gundam Store, Galactic Toys,
-Gundam Place Store) and their command.
+Gundam Place Store, HobbyLink Japan) and their command.
 
 No network: every store answer comes from a fake ``http``. Run with
     python manage.py test gundam.tests_retailer_feeds --settings=thrifthammer.test_settings
@@ -16,6 +16,7 @@ from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from unittest import mock
+from urllib.parse import unquote
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -26,7 +27,9 @@ from products import tests_affiliate_protection as affiliate_tests
 from products.models import Retailer
 from scrapers.models import ScrapeJob
 from scrapers import web_bot_auth
-from scrapers.retailers import galactic_toys, gundam_feed, gundam_place_store, newtype, usa_gundam_store
+from scrapers.retailers import (
+    galactic_toys, gundam_feed, gundam_place_store, hobbylink_japan, newtype, usa_gundam_store,
+)
 from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.newtype import NewtypeScraper
 from scrapers.retailers.usa_gundam_store import USAGundamStoreScraper
@@ -751,6 +754,181 @@ class GundamPlaceStoreScraperTests(FeedTestBase):
         self.assertIsNone(gundam_place_store._NoRedirect().redirect_request(None, None, 301, '', {}, 'x'))
 
 
+HLJ = hobbylink_japan.BASE_URL
+HLJ_ROBOTS = (  # hlj.com/robots.txt as read 2026-12-04
+    'user-agent:*\nallow:/\ndisallow:/account/\ndisallow:/relatedproducts/\n'
+    'disallow:/recommendproducts/\nallow:/account/login\nallow:/account/create\n')
+
+
+def hlj_answer(status, price, yen):
+    """One code's entry in the live price answer, shaped like HLJ's (every value a string)."""
+    return {'sellPriceNoFormat': price, 'priceNoFormat': price, 'is_in_stock': True, 'stockStatusCode': status,
+            'release_date': 'December 2026', 'JPYprice': yen, 'enMaker': 'Bandai', 'visibility_text': 'catalog'}
+
+
+def hlj_codes(url):
+    """The item codes one live price request asked for."""
+    return unquote(url.split('item_codes=', 1)[1]).split(',')
+
+
+class HobbyLinkJapanScraperTests(FeedTestBase):
+    """HobbyLink Japan: USD live prices 24 codes at a time, HLJ's stock statuses, currency guard, links kept."""
+
+    slug = 'hobbylink-japan'
+    urls = tuple(f'{HLJ}/{h}' for h in (
+        'hg-zaku-ii-bann30366', 'mg-sazabi-banh592422-up', 'rg-nu-banh600001', 'pg-unicorn-banh600002',
+        'old-kit-ban953149', 'odd-kit-banh600003', 'removed-kit-bann10001', 'listed-kit-bann10002'))
+    live = {
+        'BANN30366': hlj_answer('instock', '18.61', '2500'),
+        'BANH592422-UP': hlj_answer('backorder', '37.22', '5000'),
+        'BANH600001': hlj_answer('outofstock', '26.05', '3500'),
+        'BANH600002': hlj_answer('futurerelease', '100.50', '13500'),
+        'BAN953149': hlj_answer('discontinued', '11.17', '1500'),
+        'BANH600003': hlj_answer('newstatus', '9.99', '1340'),
+    }
+
+    def answer(self, method, url, body, live=None):
+        """The endpoint answers for six codes; removed-kit's page is 404, listed-kit's page exists."""
+        live = self.live if live is None else live
+        if url.startswith(hobbylink_japan.PRICE_URL.format('')):
+            return ok({code: live[code] for code in hlj_codes(url) if code in live})
+        if url == f'{HLJ}/listed-kit-bann10002':
+            return 200, b'<html>kit</html>', None
+        return 404, b'', None
+
+    def make(self, answer=None):
+        """A scraper wired to the fake store (robots.txt = HLJ's real rules)."""
+        return wire(hobbylink_japan.HobbyLinkJapanScraper(), answer or self.answer,
+                    robots=(200, HLJ_ROBOTS.encode(), None))
+
+    def with_live(self, **changes):
+        """An answer function whose live prices differ from the default for some codes."""
+        live = {**self.live, **{code.replace('_', '-'): value for code, value in changes.items()}}
+        return lambda method, url, body: self.answer(method, url, body, live)
+
+    def prices(self):
+        """(price, in_stock) of every row, fresh from the database."""
+        return [(self.fresh(i).price, self.fresh(i).in_stock) for i in range(len(self.urls))]
+
+    def test_code_is_read_from_the_stored_link(self):
+        """The code ends the link (relisting -up and reissue -2 kept); other links give None."""
+        scraper = hobbylink_japan.HobbyLinkJapanScraper()
+        self.assertEqual(scraper.key_from_url(f'{HLJ}/hg-zaku-ii-bann30366'), 'BANN30366')
+        self.assertEqual(scraper.key_from_url(f'{HLJ}/mg-sazabi-banh592422-up'), 'BANH592422-UP')
+        self.assertEqual(scraper.key_from_url('https://hlj.com/metal-robot-reissue-banc675392-2'), 'BANC675392-2')
+        for url in (f'{HLJ}/search/?Word=zaku', f'{HLJ}/account/x-bann30366', 'https://www.nothlj.com/x-bann30366',
+                    f'{HLJ}/no-code-here', ''):
+            self.assertIsNone(scraper.key_from_url(url), url)
+
+    def test_run_follows_hlj_statuses_and_keeps_links(self):
+        """
+        In stock, backorder and future release = in stock at HLJ's USD price; out of stock keeps
+        its price; discontinued and a 404 page blank; an unknown status and a page with no live
+        price stay unchanged and are reported.
+        """
+        result = self.make().run()
+        self.assertEqual((result.status, result.rows, result.found, result.unseen, result.blanked),
+                         ('success', 8, 6, 2, 2))
+        self.assertEqual(self.prices(), [
+            (Decimal('18.61'), True), (Decimal('37.22'), True), (Decimal('26.05'), False),
+            (Decimal('100.50'), True), (None, False), (Decimal('20.00'), True), (None, False),
+            (Decimal('20.00'), True)])
+        self.assertEqual([self.fresh(i).url for i in range(8)], list(self.urls))
+        self.assertEqual([self.fresh(i).listing_title for i in range(8)], [f'Store title {i}' for i in range(8)])
+        errors = ScrapeJob.objects.get().errors
+        self.assertIn('[unknown-status] BANH600003', errors)
+        self.assertIn('[no-live-price] BANN10002', errors)
+
+    def test_one_price_request_then_only_the_missing_pages(self):
+        """Codes go sorted in one request; only codes the endpoint skipped are looked up; robots.txt allows all."""
+        scraper = self.make()
+        scraper.run()
+        urls = [url for _, url, _ in scraper.calls]
+        self.assertEqual(urls, [
+            f'{HLJ}/search/livePrice/?item_codes=BAN953149%2CBANH592422-UP%2CBANH600001%2CBANH600002'
+            '%2CBANH600003%2CBANN10001%2CBANN10002%2CBANN30366',
+            f'{HLJ}/removed-kit-bann10001', f'{HLJ}/listed-kit-bann10002'])
+        rules = gundam_feed.RobotsRules(HLJ_ROBOTS)
+        self.assertTrue(all(rules.allows(url[len(HLJ):]) for url in urls))
+        self.assertEqual(scraper.robots_calls, [f'{HLJ}/robots.txt'])
+
+    def test_codes_are_asked_for_24_at_a_time(self):
+        """28 codes make two requests (24 + 4) and no look-ups."""
+        for i in range(20):
+            self.add_row(f'{HLJ}/extra-kit-bann2{i:04d}', 100 + i)
+
+        def answer(method, url, body):
+            return ok({code: hlj_answer('instock', '10.00', '1340') for code in hlj_codes(url)})
+        scraper = self.make(answer)
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertEqual([len(hlj_codes(url)) for _, url, _ in scraper.calls], [24, 4])
+        self.assertEqual(len({code for _, url, _ in scraper.calls for code in hlj_codes(url)}), 28)
+
+    def test_yen_in_the_dollar_field_changes_nothing(self):
+        """If the price field ever carried yen (price == yen), no row is changed."""
+        live = {code: hlj_answer(a['stockStatusCode'], a['JPYprice'], a['JPYprice']) for code, a in self.live.items()}
+        result = self.make(lambda method, url, body: self.answer(method, url, body, live)).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+        self.assertIn('[odd-price]', ScrapeJob.objects.get().errors)
+
+    def test_prices_far_too_low_change_nothing(self):
+        """Prices 10 times too low for their yen price (a unit change) stop the run before any write."""
+        live = {code: hlj_answer(a['stockStatusCode'], str(Decimal(a['sellPriceNoFormat']) / 10), a['JPYprice'])
+                for code, a in self.live.items()}
+        result = self.make(lambda method, url, body: self.answer(method, url, body, live)).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertIn('do not look like US dollars', ScrapeJob.objects.get().errors)
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+
+    def test_answers_without_a_yen_price_change_nothing(self):
+        """Without the yen price the currency cannot be confirmed, so nothing is written."""
+        live = {code: {**a, 'JPYprice': None} for code, a in self.live.items()}
+        result = self.make(lambda method, url, body: self.answer(method, url, body, live)).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertIn('currency cannot be confirmed', ScrapeJob.objects.get().errors)
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+
+    def test_one_odd_price_is_left_unchanged_and_not_looked_up(self):
+        """A single dollar price above its yen price / 80 leaves that row alone; the others refresh."""
+        scraper = self.make(self.with_live(BANH600001=hlj_answer('instock', '350.00', '3500')))
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertEqual(self.prices()[2], (Decimal('20.00'), True))
+        self.assertEqual(self.prices()[0], (Decimal('18.61'), True))
+        self.assertIn('[odd-price] BANH600001', ScrapeJob.objects.get().errors)
+        self.assertNotIn(f'{HLJ}/rg-nu-banh600001', [url for _, url, _ in scraper.calls])
+
+    def test_a_block_changes_nothing(self):
+        """A 403 on the live price endpoint stops the run; nothing is written."""
+        result = self.make(lambda method, url, body: (403, b'', None)).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+
+    def test_a_block_during_look_ups_stops_them(self):
+        """A 403 on a product page stops the look-ups; the live prices already read still apply."""
+        def answer(method, url, body):
+            return (403, b'', None) if url.endswith('removed-kit-bann10001') else self.answer(method, url, body)
+        scraper = self.make(answer)
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertNotIn(f'{HLJ}/listed-kit-bann10002', [url for _, url, _ in scraper.calls])
+        self.assertEqual(self.prices()[6], (Decimal('20.00'), True))
+        self.assertEqual(self.prices()[0], (Decimal('18.61'), True))
+        self.assertIn('[lookup-skipped] BANN10001', ScrapeJob.objects.get().errors)
+
+    def test_losing_most_codes_changes_nothing(self):
+        """If the endpoint answers for under half of our codes, the run stops before any write."""
+        result = self.make(self.with_live(**{code.replace('-', '_'): None for code in list(self.live)[:3]})).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+
+    def test_dry_run_writes_nothing(self):
+        """A dry run reads HLJ and changes no row and no job."""
+        result = self.make().run(dry_run=True)
+        self.assertEqual((result.status, result.updated, result.blanked), ('success', 4, 2))
+        self.assertEqual([self.fresh(i).price for i in range(8)], [Decimal('20.00')] * 8)
+        self.assertFalse(ScrapeJob.objects.exists())
+
+
 class CommandTests(TestCase):
     """update_gundam_retailer_prices runs each retailer and fails loudly."""
 
@@ -763,6 +941,7 @@ class CommandTests(TestCase):
         self.assertIn('usa-gundam-store: success', out.getvalue())
         self.assertNotIn('galactic-toys', out.getvalue())  # only runs when named
         self.assertNotIn('gundam-place-store', out.getvalue())
+        self.assertNotIn('hobbylink-japan', out.getvalue())
         self.assertIn('the store was not contacted', ScrapeJob.objects.get().errors)
 
     def test_new_files_never_write_a_url(self):
@@ -772,7 +951,7 @@ class CommandTests(TestCase):
         for name in ('gundam/management/commands/update_gundam_retailer_prices.py',
                      'scrapers/retailers/gundam_feed.py', 'scrapers/retailers/newtype.py',
                      'scrapers/retailers/usa_gundam_store.py', 'scrapers/retailers/galactic_toys.py',
-                     'scrapers/retailers/gundam_place_store.py',
+                     'scrapers/retailers/gundam_place_store.py', 'scrapers/retailers/hobbylink_japan.py',
                      'scrapers/web_bot_auth.py', 'scrapers/views.py'):
             tree = ast.parse((base / name).read_text(encoding='utf-8'))
             self.assertEqual(rule._violations(tree), [], name)

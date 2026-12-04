@@ -6,6 +6,7 @@ Usage:
     python manage.py update_gundam_retailer_prices newtype             # one retailer
     python manage.py update_gundam_retailer_prices galactic-toys       # only when named (signed requests)
     python manage.py update_gundam_retailer_prices gundam-place-store  # only when named (signed requests)
+    python manage.py update_gundam_retailer_prices hobbylink-japan     # only when named
     python manage.py update_gundam_retailer_prices --dry-run           # read the stores, write nothing
 
 This only refreshes rows that already exist (price, in stock / out of stock,
@@ -19,17 +20,19 @@ from django.core.management.base import BaseCommand, CommandError
 
 from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.gundam_place_store import GundamPlaceStoreScraper
+from scrapers.retailers.hobbylink_japan import HobbyLinkJapanScraper
 from scrapers.retailers.newtype import NewtypeScraper
 from scrapers.retailers.usa_gundam_store import USAGundamStoreScraper
 
 SCRAPERS = {
     'galactic-toys': GalacticToysScraper,
     'gundam-place-store': GundamPlaceStoreScraper,
+    'hobbylink-japan': HobbyLinkJapanScraper,
     'newtype': NewtypeScraper,
     'usa-gundam-store': USAGundamStoreScraper,
 }
-# Run when no retailer is named. Galactic Toys and Gundam Place Store (signed
-# requests) only run when named; the scheduled job names them itself.
+# Run when no retailer is named. Galactic Toys, Gundam Place Store and
+# HobbyLink Japan only run when named; the scheduled job names them itself.
 DEFAULT_RUN = ('newtype', 'usa-gundam-store')
 
 
