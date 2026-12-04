@@ -9,6 +9,7 @@ from django.views.generic import RedirectView, TemplateView
 _ADMIN_URL = getattr(settings, 'ADMIN_URL', 'admin/')
 
 from products.views import about, faq, home, newsletter_signup, privacy_policy
+from scrapers.views import web_bot_auth_key_directory
 from thrifthammer.sitemaps import (
     BlogPostSitemap,
     BlogTagSitemap,
@@ -99,6 +100,8 @@ urlpatterns = [
     path('newsletter/signup/', newsletter_signup, name='newsletter_signup'),
     path('sitemap.xml', sitemap, {'sitemaps': SITEMAPS}, name='django.contrib.sitemaps.views.sitemap'),
     path('robots.txt', TemplateView.as_view(template_name='robots.txt', content_type='text/plain')),
+    path('.well-known/http-message-signatures-directory', web_bot_auth_key_directory,
+         name='web_bot_auth_key_directory'),
     path('accounts/', include('accounts.urls')),
     path('products/', include('products.urls')),
     path('gundam/', include('gundam.urls')),

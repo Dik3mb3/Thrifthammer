@@ -216,6 +216,10 @@ SCRAPER_USER_AGENT = os.environ.get(
 )
 SCRAPER_REQUEST_DELAY = int(os.environ.get('SCRAPER_REQUEST_DELAY', '2'))
 
+# Web Bot Auth key (scrapers/web_bot_auth.py): a base64url Ed25519 private seed
+# set in Railway only. Signs Galactic Toys requests and our public key page.
+WEB_BOT_AUTH_KEY = os.environ.get('WEB_BOT_AUTH_KEY', '')
+
 # ---------------------------------------------------------------------------
 # eBay Browse API configuration
 # ---------------------------------------------------------------------------

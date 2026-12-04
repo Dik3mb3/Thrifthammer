@@ -50,6 +50,8 @@ class USAGundamStoreScraper(GundamFeedScraper):
 
     retailer_slug = 'usa-gundam-store'
     label = 'usa-gundam-store'
+    base_url = BASE_URL
+    collections = COLLECTIONS
 
     def key_from_url(self, url):
         """Read the handle from https://www.usagundamstore.com/products/<handle> (None if not that shape)."""
@@ -61,7 +63,7 @@ class USAGundamStoreScraper(GundamFeedScraper):
     def read_catalogue(self):
         """Read every collection page by page; raise FeedReadError if a page fails."""
         items = {}
-        for collection in COLLECTIONS:
+        for collection in self.collections:
             self._read_collection(collection, items)
         return items
 
@@ -69,7 +71,7 @@ class USAGundamStoreScraper(GundamFeedScraper):
         """Read one collection until a page comes back shorter than a full page."""
         for page in range(1, MAX_PAGES + 1):
             try:
-                data = self.fetch_json('GET', FEED_URL.format(collection, page))
+                data = self.fetch_json('GET', self.feed_url(collection, page))
             except FeedReadError as exc:
                 if exc.status == 404:
                     # A renamed or removed collection is not a block: note it and go on.
@@ -84,6 +86,10 @@ class USAGundamStoreScraper(GundamFeedScraper):
             if len(products) < PAGE_SIZE:
                 return
         raise FeedReadError(f'{collection}: still more pages after {MAX_PAGES}; stopped')
+
+    def feed_url(self, collection, page):
+        """One page of a collection's public JSON feed."""
+        return f'{self.base_url}/collections/{collection}/products.json?limit={PAGE_SIZE}&page={page}'
 
     @staticmethod
     def _add(items, product):
@@ -106,7 +112,7 @@ class USAGundamStoreScraper(GundamFeedScraper):
         found = {}
         for key in list(missing)[:MAX_MISSING_CHECKS]:
             try:
-                data = self.fetch_json('GET', f'{BASE_URL}/products/{quote(key)}.js')
+                data = self.fetch_json('GET', f'{self.base_url}/products/{quote(key)}.js')
             except FeedReadError as exc:
                 if exc.status == 404:
                     found[key] = GONE

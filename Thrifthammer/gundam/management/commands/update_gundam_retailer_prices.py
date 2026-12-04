@@ -2,8 +2,9 @@
 Refresh price and stock for the Gundam retailers that publish a catalogue feed.
 
 Usage:
-    python manage.py update_gundam_retailer_prices                     # every retailer below
+    python manage.py update_gundam_retailer_prices                     # Newtype and USA Gundam Store
     python manage.py update_gundam_retailer_prices newtype             # one retailer
+    python manage.py update_gundam_retailer_prices galactic-toys       # only when named (signed requests)
     python manage.py update_gundam_retailer_prices --dry-run           # read the stores, write nothing
 
 This only refreshes rows that already exist (price, in stock / out of stock,
@@ -15,13 +16,18 @@ exits with an error so a scheduled run shows up as failed.
 
 from django.core.management.base import BaseCommand, CommandError
 
+from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.newtype import NewtypeScraper
 from scrapers.retailers.usa_gundam_store import USAGundamStoreScraper
 
 SCRAPERS = {
+    'galactic-toys': GalacticToysScraper,
     'newtype': NewtypeScraper,
     'usa-gundam-store': USAGundamStoreScraper,
 }
+# Run when no retailer is named (the scheduled job). Galactic Toys is left out
+# until its signed requests have been proven to work.
+DEFAULT_RUN = ('newtype', 'usa-gundam-store')
 
 
 class Command(BaseCommand):
@@ -31,13 +37,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         """Optional retailer slug and --dry-run."""
-        parser.add_argument('retailer', nargs='?', choices=sorted(SCRAPERS), help='Retailer slug (omit for all).')
+        parser.add_argument('retailer', nargs='?', choices=sorted(SCRAPERS),
+                            help='Retailer slug (omit for ' + ' and '.join(DEFAULT_RUN) + ').')
         parser.add_argument('--dry-run', action='store_true',
                             help='Read the store catalogue and report what would change; write nothing.')
 
     def handle(self, *args, **options):
         """Run each selected scraper, print its summary, fail at the end if any run failed."""
-        slugs = [options['retailer']] if options['retailer'] else list(SCRAPERS)
+        slugs = [options['retailer']] if options['retailer'] else list(DEFAULT_RUN)
         failed = []
         for slug in slugs:
             self.stdout.write(f'{slug}: reading the store catalogue{" (dry run)" if options["dry_run"] else ""}...')

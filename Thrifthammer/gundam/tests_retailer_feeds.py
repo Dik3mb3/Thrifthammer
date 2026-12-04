@@ -6,6 +6,7 @@ No network: every store answer comes from a fake ``http``. Run with
 """
 
 import ast
+import base64
 import json
 from decimal import Decimal
 from io import StringIO
@@ -14,13 +15,15 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from gundam.models import CurrentPrice, Product
 from products import tests_affiliate_protection as affiliate_tests
 from products.models import Retailer
 from scrapers.models import ScrapeJob
-from scrapers.retailers import gundam_feed, newtype, usa_gundam_store
+from scrapers import web_bot_auth
+from scrapers.retailers import galactic_toys, gundam_feed, newtype, usa_gundam_store
+from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.newtype import NewtypeScraper
 from scrapers.retailers.usa_gundam_store import USAGundamStoreScraper
 
@@ -380,6 +383,96 @@ class USAGundamStoreScraperTests(FeedTestBase):
         self.assertEqual([self.fresh(i).price for i in range(5)], [Decimal('20.00')] * 5)
 
 
+GT_URL = 'https://galactictoys.com/products/hg-zaku-ii'
+SOVRN_URL = 'https://sovrn.co/1332vpb'
+GT_TEST_KEY = 'n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU'  # RFC 9421 public test key, never ours
+
+
+@override_settings(WEB_BOT_AUTH_KEY=GT_TEST_KEY)
+class GalacticToysScraperTests(FeedTestBase):
+    """Galactic Toys: signed requests, the pre-order rule and the Sovrn short-link row."""
+
+    slug = 'galactic-toys'
+    urls = (GT_URL, SOVRN_URL, 'https://galactictoys.com/products/mg-preorder-kit',
+            'https://galactictoys.com/products/removed-kit')
+
+    @staticmethod
+    def product(handle, price, title='Kit'):
+        """One product the way the Shopify collection feed returns it."""
+        return {'handle': handle, 'title': title, 'variants': [{'price': price, 'available': True}]}
+
+    def answer(self, method, url, body):
+        """The Gundam collection on one short page; removed-kit is 404 on its own page."""
+        if url.endswith('/products/removed-kit.js'):
+            return 404, b'', None
+        if url == galactic_toys.BASE_URL + '/collections/gundam-test/products.json?limit=250&page=1':
+            return ok({'products': [
+                self.product('hg-zaku-ii', '12.46'),
+                self.product(galactic_toys.SHORT_LINKS[SOVRN_URL], '71.40'),
+                self.product('mg-preorder-kit', '55.00', title='PRE-ORDER MG Kit (Ships March)'),
+            ]})
+        return 404, b'', None
+
+    def test_handles_including_the_sovrn_short_link(self):
+        """The Sovrn link maps to its known handle; product links give their own."""
+        scraper = GalacticToysScraper()
+        self.assertEqual(scraper.key_from_url(GT_URL), 'hg-zaku-ii')
+        self.assertEqual(scraper.key_from_url(SOVRN_URL), galactic_toys.SHORT_LINKS[SOVRN_URL])
+        self.assertIsNone(scraper.key_from_url('https://sovrn.co/unknown'))
+
+    def test_run_refreshes_rows_and_never_touches_links(self):
+        """Prices refresh (the Sovrn row too), pre-orders are out of stock, a 404 blanks, links stay."""
+        scraper = wire(GalacticToysScraper(), self.answer)
+        result = scraper.run()
+        self.assertEqual((result.status, result.blanked), ('success', 1))
+        self.assertEqual((self.fresh(0).price, self.fresh(0).in_stock), (Decimal('12.46'), True))
+        self.assertEqual((self.fresh(1).price, self.fresh(1).in_stock), (Decimal('71.40'), True))
+        self.assertEqual((self.fresh(2).price, self.fresh(2).in_stock), (Decimal('55.00'), False))
+        self.assertEqual((self.fresh(3).price, self.fresh(3).in_stock), (None, False))
+        self.assertEqual([self.fresh(i).url for i in range(4)], list(self.urls))
+
+    @override_settings(WEB_BOT_AUTH_KEY='')
+    def test_without_a_key_the_store_is_not_contacted(self):
+        """No signing key: the run fails before any request, robots.txt included."""
+        scraper = wire(GalacticToysScraper(), self.answer)
+        self.assertEqual(scraper.run().status, 'failed')
+        self.assertEqual((scraper.calls, scraper.robots_calls), ([], []))
+        self.assertIn('WEB_BOT_AUTH_KEY', ScrapeJob.objects.get().errors)
+        self.assertEqual(self.fresh(0).price, Decimal('20.00'))
+
+    def test_every_request_is_signed(self):
+        """The real http() adds the three Web Bot Auth headers, and the signature verifies."""
+        sent = []
+
+        class Answer:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{}'
+
+        def fake_urlopen(request, timeout):
+            sent.append(request)
+            return Answer()
+        with mock.patch.object(gundam_feed.urllib.request, 'urlopen', fake_urlopen):
+            GalacticToysScraper().http('GET', 'https://galactictoys.com/robots.txt')
+        headers = {name.lower(): value for name, value in sent[0].header_items()}
+        self.assertEqual(headers['signature-agent'], '"https://thrifthammer.com"')
+        self.assertIn('tag="web-bot-auth"', headers['signature-input'])
+        self.assertEqual(headers['user-agent'], gundam_feed.USER_AGENT)
+        params = headers['signature-input'].split('=', 1)[1]
+        signature = base64.b64decode(headers['signature'][len('sig1=:'):-1])
+        base = web_bot_auth.signature_base([('"@authority"', 'galactictoys.com'),
+                                            ('"signature-agent"', '"https://thrifthammer.com"')], params)
+        public = web_bot_auth.public_key(web_bot_auth.seed_from_text(GT_TEST_KEY))
+        self.assertTrue(web_bot_auth.verify(public, base.encode('ascii'), signature))
+
+
 class CommandTests(TestCase):
     """update_gundam_retailer_prices runs each retailer and fails loudly."""
 
@@ -390,6 +483,7 @@ class CommandTests(TestCase):
         with self.assertRaises(CommandError):
             call_command('update_gundam_retailer_prices', stdout=out, stderr=StringIO())
         self.assertIn('usa-gundam-store: success', out.getvalue())
+        self.assertNotIn('galactic-toys', out.getvalue())  # only runs when named
         self.assertIn('the store was not contacted', ScrapeJob.objects.get().errors)
 
     def test_new_files_never_write_a_url(self):
@@ -398,6 +492,7 @@ class CommandTests(TestCase):
         base = Path(__file__).resolve().parent.parent
         for name in ('gundam/management/commands/update_gundam_retailer_prices.py',
                      'scrapers/retailers/gundam_feed.py', 'scrapers/retailers/newtype.py',
-                     'scrapers/retailers/usa_gundam_store.py'):
+                     'scrapers/retailers/usa_gundam_store.py', 'scrapers/retailers/galactic_toys.py',
+                     'scrapers/web_bot_auth.py', 'scrapers/views.py'):
             tree = ast.parse((base / name).read_text(encoding='utf-8'))
             self.assertEqual(rule._violations(tree), [], name)
