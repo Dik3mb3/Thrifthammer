@@ -181,7 +181,12 @@ class ArmyCalculatorViewTest(TestCase):
             name='Intercessors', category='battleline', faction=self.faction,
             points_cost=20, typical_quantity=5, is_active=True,
         )
-        self.url = reverse('calculators:space_marines')
+        self.url = reverse('calculators:space_marines_faction')
+
+    def test_bare_url_redirects_to_space_marines(self):
+        """The bare /army-calculator/ address sends visitors to the Space Marines page."""
+        response = self.client.get(reverse('calculators:space_marines'))
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
 
     def test_get_anonymous(self):
         """Anonymous users can view the calculator page."""

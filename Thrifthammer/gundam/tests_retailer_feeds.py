@@ -1,5 +1,6 @@
 """
-Tests for the Gundam catalogue-feed scrapers (Newtype, USA Gundam Store) and their command.
+Tests for the Gundam catalogue-feed scrapers (Newtype, USA Gundam Store, Galactic Toys,
+Gundam Place Store) and their command.
 
 No network: every store answer comes from a fake ``http``. Run with
     python manage.py test gundam.tests_retailer_feeds --settings=thrifthammer.test_settings
@@ -7,7 +8,10 @@ No network: every store answer comes from a fake ``http``. Run with
 
 import ast
 import base64
+import gzip
+import io
 import json
+import urllib.error
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -22,7 +26,7 @@ from products import tests_affiliate_protection as affiliate_tests
 from products.models import Retailer
 from scrapers.models import ScrapeJob
 from scrapers import web_bot_auth
-from scrapers.retailers import galactic_toys, gundam_feed, newtype, usa_gundam_store
+from scrapers.retailers import galactic_toys, gundam_feed, gundam_place_store, newtype, usa_gundam_store
 from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.newtype import NewtypeScraper
 from scrapers.retailers.usa_gundam_store import USAGundamStoreScraper
@@ -473,6 +477,280 @@ class GalacticToysScraperTests(FeedTestBase):
         self.assertTrue(web_bot_auth.verify(public, base.encode('ascii'), signature))
 
 
+GPS = gundam_place_store.BASE_URL
+# The "User-agent: *" rules of the store's robots.txt (read 2026-12-04), the part that applies to us.
+GPS_ROBOTS = (
+    'User-agent: *\nDisallow: /admin\nDisallow: /cart\nDisallow: /checkout\nDisallow: /carts\nDisallow: /account\n'
+    'Disallow: /collections/*sort_by*\nDisallow: /collections/*+*\nDisallow: */collections/*filter*&*filter*\n'
+    'Disallow: /collections/*?*page=*\nDisallow: /collections/*?*cursor=*\nDisallow: /collections/*?*phcursor=*\n'
+    'Disallow: /collections/*?*direction=*\nDisallow: /collections/*?*sortKey=*\n'
+    'Disallow: /collections/*?*reverse=*\nDisallow: /collections/*?*countryIsoCode=*\n'
+    'Disallow: /policies/\nDisallow: /search\nAllow: /search/\nDisallow: /search/?*\n\n'
+    'User-agent: AhrefsBot\nCrawl-delay: 10\n'
+)
+
+
+class Deferred:
+    """A value the page streams later (a turbo-stream promise)."""
+
+    def __init__(self, ident, value):
+        """Keep the promise id and its value."""
+        self.ident, self.value = ident, value
+
+
+def turbo_stream(root):
+    """Encode ``root`` the way React Router streams loader data (flat values, deferred lines)."""
+    values, later = [], []
+
+    def ref(value):
+        if value is None:
+            return -5
+        index = len(values)
+        values.append(None)
+        if isinstance(value, Deferred):
+            values[index] = ['P', value.ident]
+            later.append(value)
+        elif isinstance(value, dict):
+            values[index] = {f'_{ref(key)}': ref(item) for key, item in value.items()}
+        elif isinstance(value, list):
+            values[index] = [ref(item) for item in value]
+        else:
+            values[index] = value
+        return index
+    ref(root)
+    text = json.dumps(list(values)) + '\n'
+    for deferred in later:
+        start = len(values)
+        ref(deferred.value)
+        text += f'P{deferred.ident}:' + json.dumps(values[start:]) + '\n'
+    return text
+
+
+def gps_page(loader, schema=None):
+    """A store page: the data stream split over two enqueue calls, plus optional schema.org JSON."""
+    text = turbo_stream({'loaderData': loader, 'actionData': None, 'errors': None})
+    half = len(text) // 2
+    calls = ''.join(f'<script>window.__reactRouterContext.streamController.enqueue({json.dumps(part)});</script>'
+                    for part in (text[:half], text[half:]))
+    ld = f'<script type="application/ld+json">{json.dumps(schema)}</script>' if schema else ''
+    return f'<html><body>{ld}<div>Store page</div>{calls}</body></html>'.encode('utf-8')
+
+
+def gps_node(handle, price, available=True, more=()):
+    """One product node with one variant (price, available for sale), plus ``more`` (price, available) variants."""
+    return {'handle': handle, 'title': handle.upper(), 'variants': {'nodes': [
+        {'availableForSale': ok_to_buy, 'price': {'amount': amount, 'currencyCode': 'USD'}}
+        for amount, ok_to_buy in ((price, available), *more)]}}
+
+
+def gps_collection(nodes, deferred=True):
+    """A collection page answer; the collection data streams later when ``deferred``."""
+    data = {'collection': {'handle': 'c', 'products': {'nodes': nodes, 'pageInfo': {'hasNextPage': False}}}}
+    route = Deferred(7, data) if deferred else data
+    return 200, gps_page({'root': {'shop': 'x'}, gundam_place_store.COLLECTION_ROUTE: route}), None
+
+
+def gps_schema(*offers):
+    """A schema.org CollectionPage listing (handle, price, availability) offers."""
+    return {'@type': 'CollectionPage', 'mainEntity': {'@type': 'ItemList', 'itemListElement': [
+        {'@type': 'ListItem', 'item': {'@type': 'Product', 'url': f'{GPS}/products/{handle}',
+                                       'offers': {'@type': 'Offer', 'price': price,
+                                                  'availability': f'https://schema.org/{availability}'}}}
+        for handle, price, availability in offers]}}
+
+
+class GundamPlaceStoreReadingTests(SimpleTestCase):
+    """The page data stream and the schema.org cross-check."""
+
+    def test_stream_decodes_objects_nulls_and_deferred_values(self):
+        """Nested objects, nulls and a value streamed later all come back as sent."""
+        root = gundam_place_store.read_stream(gps_page({'a': Deferred(3, {'b': [1, None, 'x']}), 'n': None}).decode())
+        self.assertEqual(root['loaderData'], {'a': {'b': [1, None, 'x']}, 'n': None})
+
+    def test_a_page_without_a_stream_is_refused(self):
+        """No data stream at all raises ValueError."""
+        with self.assertRaises(ValueError):
+            gundam_place_store.read_stream('<html>maintenance</html>')
+
+    def test_collection_nodes_agree_with_schema_org(self):
+        """Matching schema.org offers pass; a different price or stock flag stops the read."""
+        nodes = [gps_node('kit-a', '12.99', True), gps_node('kit-b', '30.00', False)]
+        page = gps_page({gundam_place_store.COLLECTION_ROUTE: {'collection': {'products': {'nodes': nodes}}}},
+                        gps_schema(('kit-a', '12.99', 'InStock'), ('kit-b', '30.00', 'OutOfStock')))
+        self.assertEqual(len(gundam_place_store.collection_nodes(page.decode())), 2)
+        for bad in (('kit-a', '11.99', 'InStock'), ('kit-b', '30.00', 'InStock')):
+            page = gps_page({gundam_place_store.COLLECTION_ROUTE: {'collection': {'products': {'nodes': nodes}}}},
+                            gps_schema(bad))
+            with self.assertRaises(ValueError):
+                gundam_place_store.collection_nodes(page.decode())
+
+    def test_stock_and_price_rules(self):
+        """Lowest variant price; in stock when any variant can be bought (pre-orders included)."""
+        item = gundam_place_store.item_from_node(gps_node('k', '50.00', False, more=[('45.00', True)]))
+        self.assertEqual((item.price, item.in_stock), (Decimal('45.00'), True))
+        item = gundam_place_store.item_from_node(gps_node('k', '9.99', False))
+        self.assertEqual((item.price, item.in_stock), (Decimal('9.99'), False))
+
+    def test_robots_rules_allow_only_plain_pages(self):
+        """The store's rules: plain collection and product pages yes; sorted, paged or country views no."""
+        rules = gundam_feed.RobotsRules(GPS_ROBOTS)
+        self.assertTrue(rules.allows('/collections/high-grade'))
+        self.assertTrue(rules.allows('/products/mg-v-dash-gundam-ver-ka'))
+        for path in ('/collections/high-grade?sortKey=TITLE&reverse=true', '/collections/high-grade?page=2',
+                     '/collections/gundams?after=abc&cursor=x', '/collections/high-grade?countryIsoCode=US',
+                     '/search?q=zaku', '/cart'):
+            self.assertFalse(rules.allows(path), path)
+        self.assertIsNone(rules.crawl_delay)
+
+
+@override_settings(WEB_BOT_AUTH_KEY=GT_TEST_KEY)
+class GundamPlaceStoreScraperTests(FeedTestBase):
+    """Gundam Place Store: plain pages only, look-ups for the rest, moved pages reported, links kept."""
+
+    slug = 'gundam-place-store'
+    urls = tuple(f'{GPS}/products/{h}' for h in (
+        'hg-zaku-ii', 'mg-sazabi', 'rg-nu', 'old-hgbf-kit', 'removed-kit', 'renamed-kit'))
+
+    def answer(self, method, url, body):
+        """Two collections; old-hgbf-kit on its own page; removed-kit 404; renamed-kit redirects."""
+        pages = {
+            f'{GPS}/collections/gundams': gps_collection(
+                [gps_node('hg-zaku-ii', '18.99', True), gps_node('mg-sazabi', '60.00', False)]),
+            f'{GPS}/collections/high-grade': gps_collection([gps_node('rg-nu', '41.00', True)], deferred=False),
+            f'{GPS}/products/old-hgbf-kit': (200, gps_page({gundam_place_store.PRODUCT_ROUTE: {
+                'product': gps_node('old-hgbf-kit', '22.99', True)}}), None),
+            f'{GPS}/products/removed-kit': (404, b'not found', None),
+        }
+        if url == f'{GPS}/products/renamed-kit':
+            self.scraper.last_location = f'{GPS}/products/renamed-kit-v2'
+            return 301, b'', None
+        return pages.get(url, (404, b'', None))
+
+    def make(self, answer=None):
+        """A scraper with two collections, wired to the fake store (robots.txt = the real rules)."""
+        self.scraper = gundam_place_store.GundamPlaceStoreScraper()
+        self.scraper.collections = ('gundams', 'high-grade')
+        return wire(self.scraper, answer or self.answer, robots=(200, GPS_ROBOTS.encode(), None))
+
+    def test_handle_is_read_from_the_stored_link(self):
+        """Product links give their handle (percent-encoding undone); other links give None."""
+        scraper = gundam_place_store.GundamPlaceStoreScraper()
+        self.assertEqual(scraper.key_from_url(f'{GPS}/products/HG-Zaku-II'), 'hg-zaku-ii')
+        self.assertEqual(scraper.key_from_url(f'{GPS}/products/tallgeese-%E2%85%B1'), 'tallgeese-ⅱ')
+        self.assertIsNone(scraper.key_from_url('https://example.test/products/hg-zaku-ii'))
+        self.assertIsNone(scraper.key_from_url(f'{GPS}/collections/gundams'))
+
+    def test_run_refreshes_every_row_and_never_touches_links(self):
+        """Collections refresh 3 rows, one is looked up, 404 blanks, a redirect is reported and left alone."""
+        result = self.make().run()
+        self.assertEqual((result.status, result.rows, result.found, result.unseen, result.blanked),
+                         ('success', 6, 5, 1, 1))
+        self.assertEqual([(self.fresh(i).price, self.fresh(i).in_stock) for i in range(6)], [
+            (Decimal('18.99'), True), (Decimal('60.00'), False), (Decimal('41.00'), True),
+            (Decimal('22.99'), True), (None, False), (Decimal('20.00'), True)])
+        self.assertEqual([self.fresh(i).url for i in range(6)], list(self.urls))
+        moved = [line for line in result.lookups if 'renamed-kit' in line]
+        self.assertIn('MOVED', moved[0])
+        self.assertIn('renamed-kit-v2', moved[0])
+
+    def test_only_plain_allowed_addresses_are_requested(self):
+        """Every request is a plain address the robots rules allow; rows seen in a collection are not looked up."""
+        scraper = self.make()
+        scraper.run()
+        rules = gundam_feed.RobotsRules(GPS_ROBOTS)
+        paths = [url[len(GPS):] for _, url, _ in scraper.calls]
+        self.assertEqual(paths, ['/collections/gundams', '/collections/high-grade', '/products/old-hgbf-kit',
+                                 '/products/removed-kit', '/products/renamed-kit'])
+        self.assertTrue(all(rules.allows(path) and '?' not in path for path in paths))
+        self.assertEqual(scraper.robots_calls, [f'{GPS}/robots.txt'])
+
+    def test_a_changed_page_format_changes_nothing(self):
+        """A collection page without its data stream stops the run before any write."""
+        def answer(method, url, body):
+            return (200, b'<html>new design</html>', None) if 'high-grade' in url else self.answer(method, url, body)
+        result = self.make(answer).run()
+        self.assertEqual(result.status, 'failed')
+        self.assertIn('page format may have changed', ScrapeJob.objects.get().errors)
+        self.assertEqual([self.fresh(i).price for i in range(6)], [Decimal('20.00')] * 6)
+
+    def test_a_block_changes_nothing(self):
+        """A 403 on a collection stops the run; nothing is written."""
+        def answer(method, url, body):
+            return (403, b'', None) if 'high-grade' in url else self.answer(method, url, body)
+        self.assertEqual(self.make(answer).run().status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(6)], [Decimal('20.00')] * 6)
+
+    def test_a_missing_collection_is_noted_not_fatal(self):
+        """A collection the store removed (404) is noted; its rows are looked up instead."""
+        def answer(method, url, body):
+            if url.endswith('/collections/high-grade'):
+                return 404, b'', None
+            if url.endswith('/collections/gundams'):
+                return gps_collection([gps_node('hg-zaku-ii', '18.99'), gps_node('mg-sazabi', '60.00', False),
+                                       gps_node('old-hgbf-kit', '22.99')])
+            return self.answer(method, url, body)
+        scraper = self.make(answer)
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertIn('[collection-gone] high-grade', ScrapeJob.objects.get().errors)
+        self.assertIn(('GET', f'{GPS}/products/rg-nu', None), scraper.calls)
+
+    def test_losing_most_rows_changes_nothing(self):
+        """If the pages show under half of our rows (the store changed), the run stops before any write."""
+        def answer(method, url, body):
+            return (404, b'', None) if url.endswith('/collections/high-grade') else self.answer(method, url, body)
+        self.assertEqual(self.make(answer).run().status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(6)], [Decimal('20.00')] * 6)
+
+    def test_dry_run_writes_nothing(self):
+        """A dry run reads the store and changes no row and no job."""
+        result = self.make().run(dry_run=True)
+        self.assertEqual((result.status, result.updated), ('success', 4))
+        self.assertEqual([self.fresh(i).price for i in range(6)], [Decimal('20.00')] * 6)
+        self.assertFalse(ScrapeJob.objects.exists())
+
+    @override_settings(WEB_BOT_AUTH_KEY='')
+    def test_without_a_key_the_store_is_not_contacted(self):
+        """No signing key: the run fails before any request, robots.txt included."""
+        scraper = self.make()
+        self.assertEqual(scraper.run().status, 'failed')
+        self.assertEqual((scraper.calls, scraper.robots_calls), ([], []))
+        self.assertIn('WEB_BOT_AUTH_KEY', ScrapeJob.objects.get().errors)
+
+    def test_real_http_signs_unzips_and_never_follows_redirects(self):
+        """http() sends the signature headers and gzip, unzips the answer, returns a 301 with its target."""
+        scraper = gundam_place_store.GundamPlaceStoreScraper()
+        sent = []
+
+        class Answer:
+            status = 200
+            headers = {'Content-Encoding': 'gzip'}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return gzip.compress(b'<html>ok</html>')
+
+        def fake_open(request, timeout):
+            sent.append(request)
+            if request.full_url.endswith('/moved'):
+                raise urllib.error.HTTPError(request.full_url, 301, 'Moved', {'Location': f'{GPS}/products/new'},
+                                             io.BytesIO(b''))
+            return Answer()
+        scraper.opener.open = fake_open
+        self.assertEqual(scraper.http('GET', f'{GPS}/collections/gundams')[:2], (200, b'<html>ok</html>'))
+        self.assertEqual(scraper.http('GET', f'{GPS}/products/moved')[0], 301)
+        self.assertEqual(scraper.last_location, f'{GPS}/products/new')
+        headers = {name.lower(): value for name, value in sent[0].header_items()}
+        self.assertEqual(headers['signature-agent'], '"https://thrifthammer.com"')
+        self.assertIn('tag="web-bot-auth"', headers['signature-input'])
+        self.assertEqual((headers['user-agent'], headers['accept-encoding']), (gundam_feed.USER_AGENT, 'gzip'))
+        self.assertIsNone(gundam_place_store._NoRedirect().redirect_request(None, None, 301, '', {}, 'x'))
+
+
 class CommandTests(TestCase):
     """update_gundam_retailer_prices runs each retailer and fails loudly."""
 
@@ -484,6 +762,7 @@ class CommandTests(TestCase):
             call_command('update_gundam_retailer_prices', stdout=out, stderr=StringIO())
         self.assertIn('usa-gundam-store: success', out.getvalue())
         self.assertNotIn('galactic-toys', out.getvalue())  # only runs when named
+        self.assertNotIn('gundam-place-store', out.getvalue())
         self.assertIn('the store was not contacted', ScrapeJob.objects.get().errors)
 
     def test_new_files_never_write_a_url(self):
@@ -493,6 +772,7 @@ class CommandTests(TestCase):
         for name in ('gundam/management/commands/update_gundam_retailer_prices.py',
                      'scrapers/retailers/gundam_feed.py', 'scrapers/retailers/newtype.py',
                      'scrapers/retailers/usa_gundam_store.py', 'scrapers/retailers/galactic_toys.py',
+                     'scrapers/retailers/gundam_place_store.py',
                      'scrapers/web_bot_auth.py', 'scrapers/views.py'):
             tree = ast.parse((base / name).read_text(encoding='utf-8'))
             self.assertEqual(rule._violations(tree), [], name)

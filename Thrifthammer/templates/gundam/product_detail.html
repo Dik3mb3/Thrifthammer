@@ -10,10 +10,21 @@
 <meta property="og:type" content="product">
 <meta property="og:url" content="https://thrifthammer.com/gundam/{{ product.slug }}/">
 {% if product.image_url %}<meta property="og:image" content="{{ product.image_url }}">{% endif %}
+<style>
+  /* Price Comparison and Ships From Japan share column widths so their columns line up.
+     Phones (the 768px breakpoint where the tables scroll sideways) keep the normal layout. */
+  @media (min-width: 769px) {
+    .gundam-detail .price-table { table-layout: fixed; }
+    .gundam-detail .price-table th:nth-child(1) { width: 35%; }
+    .gundam-detail .price-table th:nth-child(2) { width: 18%; }
+    .gundam-detail .price-table th:nth-child(3) { width: 25%; }
+    .gundam-detail .price-table th:nth-child(4) { width: 22%; }
+  }
+</style>
 {% endblock %}
 
 {% block content %}
-<div class="product-detail">
+<div class="product-detail gundam-detail">
 
   <nav class="breadcrumbs" aria-label="Breadcrumb">
     <a href="{% url 'home' %}">Home</a>
@@ -138,6 +149,53 @@
       </div>
       {% else %}
       <p style="color:var(--text-muted);font-size:0.9rem;">No retailer prices tracked yet for this kit.</p>
+      {% endif %}
+
+      {% if japan_prices %}
+      <h3 style="font-size:1.1rem;margin-bottom:var(--sp-2);">Ships From Japan</h3>
+      <div class="price-table-wrap">
+      <table class="price-table" style="margin-bottom:var(--sp-2);">
+        <thead>
+          <tr>
+            <th>Retailer</th>
+            <th>Price</th>
+            <th>Stock</th>
+            <th>Buy</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for cp in japan_prices %}
+          <tr>
+            <td style="font-weight:600;color:var(--text-primary);">{{ cp.retailer.name }}</td>
+            <td class="price">
+              {% if cp.not_available or not cp.price %}
+              <span style="color:var(--text-muted);">-</span>
+              {% else %}
+              ${{ cp.price|floatformat:"2" }}*
+              {% endif %}
+            </td>
+            <td>
+              {% if cp.not_available %}
+              <span class="badge badge-red">Not Available</span>
+              {% elif cp.in_stock %}
+              <span class="badge badge-green">In Stock</span>
+              {% else %}
+              <span class="badge badge-red">Out of Stock</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if cp.url %}
+              <a href="{{ cp.url }}" target="_blank" rel="noopener noreferrer sponsored" class="btn btn-primary btn-sm btn-ext">Buy</a>
+              {% else %}
+              <span style="color:var(--text-muted);font-size:0.85rem;">-</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <p style="font-size:0.78rem;color:var(--text-muted);line-height:1.5;margin-bottom:var(--sp-8);">*Shipping costs from Japan vary based on order volume, weight, and size. Your total cost will be higher than the price stated above.</p>
       {% endif %}
 
     </div>

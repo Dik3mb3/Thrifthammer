@@ -15,6 +15,11 @@ the Gundam-side price model, which mirrors prices.CurrentPrice's shape.
 from django.db import models
 from django.utils.text import slugify
 
+# Retailers whose country is JP ship from Japan. Their prices go in a separate
+# "Ships From Japan" table and never count as the best price, because shipping
+# and import fees from Japan are added at checkout.
+JAPAN_COUNTRY = 'JP'
+
 
 class Series(models.Model):
     """
@@ -187,10 +192,11 @@ class Product(models.Model):
         super().save(*args, **kwargs)
 
     def get_cheapest_price(self):
-        """Return the cheapest in-stock CurrentPrice, falling back to cheapest overall."""
+        """Return the cheapest in-stock CurrentPrice, falling back to cheapest overall (ships-from-Japan rows excluded)."""
+        prices = self.current_prices.exclude(retailer__country=JAPAN_COUNTRY).select_related('retailer')
         return (
-            self.current_prices.filter(in_stock=True).select_related('retailer').order_by('price').first()
-            or self.current_prices.select_related('retailer').order_by('price').first()
+            prices.filter(in_stock=True).order_by('price').first()
+            or prices.order_by('price').first()
         )
 
 

@@ -790,3 +790,53 @@ class AbroadFallbackTest(TestCase):
         source = inspect.getsource(EbayBrowseAPI.search_items)
         self.assertIn('itemLocationCountry:US', source)
         self.assertNotIn('deliveryCountry', source)
+
+
+@override_settings(STORAGES=_TEST_STORAGES)
+class ShipsFromJapanTableTest(TestCase):
+    """Retailers that ship from Japan get their own table and never count as the best price."""
+
+    def setUp(self):
+        """One kit priced at a US store ($30) and a cheaper Japan store ($10), one kit priced only in Japan."""
+        from decimal import Decimal
+
+        from products.models import Retailer
+
+        from .models import JAPAN_COUNTRY, CurrentPrice
+        series = Series.objects.create(name='Mobile Suit Test Gundam')
+        self.kit = Product.objects.create(name='RG Test Kit', slug='rg-test-kit', series=series)
+        self.japan_only = Product.objects.create(name='RG Japan Only Kit', slug='rg-japan-only-kit', series=series)
+        us_store = Retailer.objects.create(name='US Test Store', slug='us-test-store', website='https://us.example', country='US')
+        japan_store = Retailer.objects.create(name='Japan Test Store', slug='japan-test-store', website='https://jp.example', country=JAPAN_COUNTRY)
+        CurrentPrice.objects.create(product=self.kit, retailer=us_store, price=Decimal('30.00'), url='https://us.example/kit')
+        CurrentPrice.objects.create(product=self.kit, retailer=japan_store, price=Decimal('10.00'), url='https://jp.example/kit')
+        CurrentPrice.objects.create(product=self.japan_only, retailer=japan_store, price=Decimal('12.00'), url='https://jp.example/only')
+
+    def test_japan_row_sits_in_its_own_table_with_the_footnote(self):
+        """The Japan store is listed under Ships From Japan, after the Price Comparison table, with the footnote."""
+        html = self.client.get('/gundam/rg-test-kit/').content.decode()
+        main, japan = html.split('>Ships From Japan</h3>')
+        self.assertIn('US Test Store', main)
+        self.assertNotIn('Japan Test Store', main)
+        self.assertIn('Japan Test Store', japan)
+        self.assertIn('$10.00*', japan)
+        self.assertIn('Your total cost will be higher than the price stated above.', japan)
+
+    def test_best_price_ignores_the_japan_row(self):
+        """The Best Price card, the card price on the list page and get_cheapest_price all use the US store."""
+        response = self.client.get('/gundam/rg-test-kit/')
+        self.assertEqual([cp.retailer.name for cp in response.context['current_prices']], ['US Test Store'])
+        self.assertEqual(self.kit.get_cheapest_price().retailer.name, 'US Test Store')
+        self.assertIsNone(self.japan_only.get_cheapest_price())
+        from decimal import Decimal
+        cards = {p.slug: p.min_price for p in self.client.get('/gundam/').context['products']}
+        self.assertEqual(cards['rg-test-kit'], Decimal('30.00'))
+        self.assertIsNone(cards['rg-japan-only-kit'])
+
+    def test_no_japan_table_without_japan_rows(self):
+        """A kit with no Japan store prices shows no Ships From Japan section."""
+        from .models import CurrentPrice
+        CurrentPrice.objects.filter(retailer__slug='japan-test-store').delete()
+        html = self.client.get('/gundam/rg-test-kit/').content.decode()
+        self.assertNotIn('>Ships From Japan</h3>', html)
+        self.assertNotIn('Shipping costs from Japan', html)

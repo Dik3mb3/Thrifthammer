@@ -11,9 +11,16 @@ from django.core.paginator import InvalidPage, Paginator
 from django.db.models import Min, Q
 from django.shortcuts import get_object_or_404, render
 
-from .models import CurrentPrice, Product, Series
+from .models import JAPAN_COUNTRY, CurrentPrice, Product, Series
 
 PRODUCTS_PER_PAGE = 30
+
+# The "Best Price" on cards: in stock, available, and not shipped from Japan
+# (those rows sit in their own table because shipping is added at checkout).
+BEST_PRICE_FILTER = (
+    Q(current_prices__not_available=False, current_prices__in_stock=True)
+    & ~Q(current_prices__retailer__country=JAPAN_COUNTRY)
+)
 
 SORT_OPTIONS = {
     'name':       'name',
@@ -43,12 +50,7 @@ def product_list(request):
         Product.objects
         .filter(is_active=True)
         .select_related('series')
-        .annotate(
-            min_price=Min(
-                'current_prices__price',
-                filter=Q(current_prices__not_available=False, current_prices__in_stock=True),
-            )
-        )
+        .annotate(min_price=Min('current_prices__price', filter=BEST_PRICE_FILTER))
     )
 
     if query:
@@ -98,32 +100,30 @@ def product_list(request):
 
 
 def product_detail(request, slug):
-    """Product detail page with price comparison across tracked retailers."""
+    """Product detail page: price comparison, plus a separate table for retailers that ship from Japan."""
     product = get_object_or_404(Product.objects.filter(is_active=True).select_related('series'), slug=slug)
 
-    current_prices = list(
+    all_prices = list(
         CurrentPrice.objects
         .filter(product=product)
         .select_related('retailer')
         .order_by('not_available', '-in_stock', 'price')
     )
+    current_prices = [cp for cp in all_prices if cp.retailer.country != JAPAN_COUNTRY]
+    japan_prices = [cp for cp in all_prices if cp.retailer.country == JAPAN_COUNTRY]
 
     related_products = list(
         Product.objects
         .filter(series=product.series, is_active=True)
         .exclude(pk=product.pk)
         .select_related('series')
-        .annotate(
-            min_price=Min(
-                'current_prices__price',
-                filter=Q(current_prices__not_available=False, current_prices__in_stock=True),
-            )
-        )
+        .annotate(min_price=Min('current_prices__price', filter=BEST_PRICE_FILTER))
         .order_by('name')[:4]
     )
 
     return render(request, 'gundam/product_detail.html', {
         'product':          product,
         'current_prices':   current_prices,
+        'japan_prices':     japan_prices,
         'related_products': related_products,
     })

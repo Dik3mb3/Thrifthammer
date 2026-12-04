@@ -230,11 +230,17 @@ class ProductListViewTest(TestCase):
         self.assertIn('Active Product', product_names)
         self.assertNotIn('AoS Product', product_names)
 
-    def test_invalid_sort_defaults_to_name(self):
-        """Invalid sort parameter defaults to name ordering without raising an error."""
+    def test_search_tolerates_a_typo(self):
+        """A misspelled name still finds the product through the trigram word-similarity match."""
+        response = self.client.get(reverse('products:list'), {'q': 'Activ Prodcut'})
+        product_names = [p.name for p in response.context['products']]
+        self.assertIn('Active Product', product_names)
+
+    def test_invalid_sort_falls_back_to_default(self):
+        """An invalid sort parameter falls back to the default (Best Discount) without raising an error."""
         response = self.client.get(reverse('products:list'), {'sort': 'hack;DROP TABLE'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context['sort'], 'name')
+        self.assertEqual(response.context['sort'], 'discount')
 
     def test_pagination_context(self):
         """Pagination context is passed to the template."""
@@ -357,18 +363,19 @@ class WatchlistToggleTest(TestCase):
         self.assertIn('/accounts/login/', response['Location'])
 
     def test_toggle_get_not_allowed(self):
-        """GET request to toggle watchlist redirects to product page (no side effects)."""
-        self.client.login(username='watcher', password='pass1234')
+        """A GET to the toggle is refused with 405 (POST only) and leaves the watchlist unchanged."""
+        from accounts.models import WatchlistItem
+        self.client.force_login(self.user)
         response = self.client.get(
             reverse('products:toggle_watchlist', kwargs={'slug': self.product.slug})
         )
-        # GET is silently redirected to detail page without changing watchlist
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 405)
+        self.assertFalse(WatchlistItem.objects.filter(user=self.user, product=self.product).exists())
 
     def test_toggle_adds_to_watchlist(self):
         """POST adds product to user watchlist."""
         from accounts.models import WatchlistItem
-        self.client.login(username='watcher', password='pass1234')
+        self.client.force_login(self.user)
         self.client.post(
             reverse('products:toggle_watchlist', kwargs={'slug': self.product.slug})
         )
@@ -380,7 +387,7 @@ class WatchlistToggleTest(TestCase):
         """Second POST removes product from watchlist."""
         from accounts.models import WatchlistItem
         WatchlistItem.objects.create(user=self.user, product=self.product)
-        self.client.login(username='watcher', password='pass1234')
+        self.client.force_login(self.user)
         self.client.post(
             reverse('products:toggle_watchlist', kwargs={'slug': self.product.slug})
         )
@@ -515,56 +522,61 @@ class ProductListQueryCountTest(TestCase):
     """
 
     def setUp(self):
-        """Create enough products to fill a page, each with a price."""
+        """Create a category and a retailer for the priced products."""
         cache.clear()
         self.client = Client()
-        category = Category.objects.create(name='40K', slug='40k')
-        retailer = Retailer.objects.create(
+        self.category = Category.objects.create(name='40K', slug='40k')
+        self.retailer = Retailer.objects.create(
             name='Element Games', slug='element-games',
             website='https://elementgames.co.uk',
         )
-        self.products = []
-        for i in range(10):
-            product = Product.objects.create(
-                name=f'Product {i:02d}',
-                slug=f'product-{i:02d}',
-                category=category,
-                msrp=decimal.Decimal('40.00'),
-                is_active=True,
-            )
-            CurrentPrice.objects.create(
-                product=product, retailer=retailer,
-                price=decimal.Decimal('33.00'), in_stock=True,
-                url='https://elementgames.co.uk/test',
-            )
-            self.products.append(product)
 
     def tearDown(self):
         cache.clear()
 
-    def test_product_list_query_count_is_fixed(self):
-        """
-        The product list must use a fixed number of queries regardless of
-        how many products are on the page.
+    def _add_products(self, start, stop):
+        """Create active products numbered start..stop-1, each with an in-stock price."""
+        for i in range(start, stop):
+            product = Product.objects.create(
+                name=f'Product {i:02d}',
+                slug=f'product-{i:02d}',
+                category=self.category,
+                msrp=decimal.Decimal('40.00'),
+                is_active=True,
+            )
+            CurrentPrice.objects.create(
+                product=product, retailer=self.retailer,
+                price=decimal.Decimal('33.00'), in_stock=True,
+                url='https://elementgames.co.uk/test',
+            )
 
-        Expected queries (cache cold):
-          - 5 real data queries (cache read, categories, factions, COUNT, products+annotation)
-          - ~6 DatabaseCache overhead queries (cache write transaction)
-          - ~6 admin/session overhead queries on first request
-          = ~17 total
-
-        We allow up to 20 to give headroom across DB backends, but the key
-        invariant is: this number must NOT grow as more products are added.
-        """
+    def _count_list_queries(self):
+        """Load the product list with a cold cache and return how many queries it ran."""
+        cache.clear()
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(reverse('products:list'))
         self.assertEqual(response.status_code, 200)
-        query_count = len(ctx)
-        self.assertLessEqual(
-            query_count, 20,
-            f'Product list used {query_count} queries — expected ≤20. '
+        return len(ctx)
+
+    def test_product_list_query_count_is_fixed(self):
+        """
+        Adding more products to the page must not add queries (no N+1 on the card grid).
+
+        The page runs a fixed set of queries: the data queries plus about five
+        per DatabaseCache write (it caches a few results on a cold cache). The
+        cap of 30 is only a guard against a big jump; the real check is that
+        10 and 30 products cost the same number of queries.
+        """
+        self._add_products(0, 10)
+        with_ten = self._count_list_queries()
+        self._add_products(10, 30)
+        with_thirty = self._count_list_queries()
+        self.assertEqual(
+            with_thirty, with_ten,
+            f'Product list used {with_ten} queries for 10 products but {with_thirty} for 30. '
             'Check for N+1 issues in the view or template.',
         )
+        self.assertLessEqual(with_ten, 30, f'Product list used {with_ten} queries; expected at most 30.')
 
 
 class EbayCalculatedFallbackTest(unittest.TestCase):
