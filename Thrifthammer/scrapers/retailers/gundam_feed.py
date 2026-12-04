@@ -20,6 +20,12 @@ Rules (same spirit as scrapers/safeguards.py):
     product is gone or lists it without a price, and only through RunGuard, so a
     believable handful at most. A row that cannot be checked is left untouched.
   * manual_url_override rows get their price refreshed but never their stock.
+  * Each run first reads the store's robots.txt and obeys it: an address it
+    disallows is never requested (the run stops, nothing changed), and a
+    Crawl-delay longer than our own gap is used instead (over MAX_CRAWL_DELAY,
+    the run stops so a person can decide). If robots.txt cannot be read because
+    the store is down or refusing, the run stops too; a missing robots.txt
+    (404) means no restrictions.
 
 Requests use Python's standard HTTP client with a plain user agent: the store
 behind Cloudflare answered 429 to the ``requests`` library on the first request
@@ -29,11 +35,13 @@ but serves this client normally (checked 2026-12-03).
 import json
 import logging
 import random
+import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from django.utils import timezone
 
@@ -45,6 +53,9 @@ from scrapers.safeguards import RunGuard, finish_run
 logger = logging.getLogger(__name__)
 
 USER_AGENT = 'Mozilla/5.0 (compatible; catalog-check)'
+ROBOTS_AGENT = 'catalog-check'  # our name in robots.txt (a group for it wins over "*")
+ROBOTS_REFUSED = 'robots.txt'   # FeedReadError.status when robots.txt says no
+MAX_CRAWL_DELAY = 60            # longest robots.txt Crawl-delay we run with (seconds)
 DELAY_RANGE = (10.0, 14.0)      # seconds between two requests to the same store
 RETRY_PAUSE = (20.0, 40.0)      # seconds before retrying a network or server error
 MAX_RETRY_AFTER = 300           # longest 429 wait we accept (seconds); longer means stop
@@ -64,8 +75,61 @@ class FeedReadError(Exception):
 
     @property
     def blocked(self):
-        """True when the store answered 403 or 429 (it does not want more requests now)."""
-        return self.status in (403, 429)
+        """True when the store answered 403 or 429, or its robots.txt says no (stop asking)."""
+        return self.status in (403, 429, ROBOTS_REFUSED)
+
+
+class RobotsRules:
+    """
+    The robots.txt rules that apply to us (RFC 9309).
+
+    The group naming ROBOTS_AGENT is used, else the "*" group. The longest
+    matching rule decides, and Allow wins a tie; "*" matches anything and a
+    final "$" anchors the end. Crawl-delay is not in the RFC but is honoured.
+    """
+
+    def __init__(self, text=''):
+        """Parse robots.txt text (empty text = no restrictions)."""
+        self.rules, self.crawl_delay = self._parse(text or '')
+
+    @staticmethod
+    def _parse(text):
+        """Return ([(allow, pattern)], crawl delay or None) for our group."""
+        groups, current, reading_agents = [], None, False
+        for raw in text.splitlines():
+            name, _, value = raw.split('#', 1)[0].partition(':')
+            name, value = name.strip().lower(), value.strip()
+            if name == 'user-agent':
+                if not reading_agents:
+                    current = {'agents': set(), 'rules': [], 'delay': None}
+                    groups.append(current)
+                current['agents'].add(value.lower())
+                reading_agents = True
+                continue
+            reading_agents = reading_agents and not name
+            if current is None or not name:
+                continue
+            if name in ('allow', 'disallow') and value:
+                current['rules'].append((name == 'allow', value))
+            elif name == 'crawl-delay':
+                try:
+                    current['delay'] = float(value)
+                except ValueError:
+                    pass
+        mine = [g for g in groups if ROBOTS_AGENT in g['agents']] or [g for g in groups if '*' in g['agents']]
+        delays = [g['delay'] for g in mine if g['delay'] is not None]
+        return [rule for g in mine for rule in g['rules']], (max(delays) if delays else None)
+
+    def allows(self, path):
+        """True when robots.txt lets us request this path (path plus ?query)."""
+        best, allowed = -1, True
+        for allow, pattern in self.rules:
+            regex = re.escape(pattern).replace(r'\*', '.*')
+            if regex.endswith(r'\$'):
+                regex = regex[:-2] + '$'
+            if re.match(regex, path) and (len(pattern) > best or (len(pattern) == best and allow)):
+                best, allowed = len(pattern), allow
+        return allowed
 
 
 @dataclass
@@ -135,6 +199,7 @@ class GundamFeedScraper:
         self.retry_pause = RETRY_PAUSE
         self.requests_made = 0
         self.notes = []
+        self.robots = {}  # origin -> RobotsRules, read once per run
 
     # ------------------------------------------------------------------
     # Hooks for the subclasses
@@ -170,15 +235,18 @@ class GundamFeedScraper:
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), exc.headers.get('Retry-After')
 
-    def fetch(self, method, url, json_body=None, headers=None):
+    def fetch(self, method, url, json_body=None, headers=None, obey_robots=True):
         """
         Send one paced request and return the body of a 200 answer.
 
-        A network error or a 5xx answer is retried twice after a longer pause.
-        A 429 is waited out once (the time the store asks for, up to
-        MAX_RETRY_AFTER); a second 429, a 403 or any other non-200 answer
-        raises FeedReadError, so the run stops at the first sign of trouble.
+        The store's robots.txt is checked first (see _obey_robots). A network
+        error or a 5xx answer is retried twice after a longer pause. A 429 is
+        waited out once (the time the store asks for, up to MAX_RETRY_AFTER);
+        a second 429, a 403 or any other non-200 answer raises FeedReadError,
+        so the run stops at the first sign of trouble.
         """
+        if obey_robots:
+            self._obey_robots(url)
         waited_429, failures = False, 0
         while True:
             if self.requests_made:
@@ -206,6 +274,43 @@ class GundamFeedScraper:
             if failures == 3:
                 raise FeedReadError(f'{url} failed three times ({problem})', status=status)
             time.sleep(random.uniform(*self.retry_pause))
+
+    def _obey_robots(self, url):
+        """Raise FeedReadError(ROBOTS_REFUSED) unless the store's robots.txt allows this address."""
+        parts = urlsplit(url)
+        origin = f'{parts.scheme}://{parts.netloc}'
+        if origin not in self.robots:
+            self.robots[origin] = self._load_robots(origin)
+        path = (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+        if not self.robots[origin].allows(path):
+            raise FeedReadError(f'{origin}/robots.txt disallows {path}; not requested', status=ROBOTS_REFUSED)
+
+    def _load_robots(self, origin):
+        """
+        Read one store's robots.txt (a paced request like any other).
+
+        404 or another plain 4xx = no robots.txt, so no restrictions. A block
+        or an unreachable store raises: without its rules we do not crawl. A
+        Crawl-delay longer than our gap replaces it; one over MAX_CRAWL_DELAY
+        stops the run.
+        """
+        try:
+            text = self.fetch('GET', f'{origin}/robots.txt', headers={'Accept': 'text/plain'},
+                              obey_robots=False).decode('utf-8', 'replace')
+        except FeedReadError as exc:
+            if isinstance(exc.status, int) and 400 <= exc.status < 500 and not exc.blocked:
+                return RobotsRules('')
+            raise FeedReadError(f'could not read {origin}/robots.txt ({exc}); not crawling without it',
+                                status=exc.status if exc.blocked else ROBOTS_REFUSED)
+        rules = RobotsRules(text)
+        if rules.crawl_delay and rules.crawl_delay > MAX_CRAWL_DELAY:
+            raise FeedReadError(f'{origin}/robots.txt asks for {rules.crawl_delay:g} s between requests '
+                                f'(over {MAX_CRAWL_DELAY}); a person should decide', status=ROBOTS_REFUSED)
+        low, high = self.delay_range
+        if rules.crawl_delay and rules.crawl_delay > low:
+            self.delay_range = (rules.crawl_delay, rules.crawl_delay + (high - low))
+            logger.warning('[%s] %s robots.txt Crawl-delay %g s: using it', self.label, origin, rules.crawl_delay)
+        return rules
 
     def fetch_json(self, method, url, json_body=None, headers=None):
         """fetch() and decode the JSON answer (FeedReadError when it is not JSON)."""

@@ -14,7 +14,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from gundam.models import CurrentPrice, Product
 from products import tests_affiliate_protection as affiliate_tests
@@ -52,11 +52,19 @@ def nt_page(nodes, next_cursor=None):
     return ok({'nodes': nodes, 'pageInfo': {'endCursor': next_cursor, 'hasNextPage': bool(next_cursor)}})
 
 
-def wire(scraper, answer):
-    """Plug a fake http into a scraper; every call is recorded in scraper.calls."""
-    scraper.calls = []
+def wire(scraper, answer, robots=(404, b'', None)):
+    """
+    Plug a fake http into a scraper; every store call is recorded in scraper.calls.
+
+    robots.txt requests get ``robots`` (default: none, so no restrictions) and
+    are counted in scraper.robots_calls instead.
+    """
+    scraper.calls, scraper.robots_calls = [], []
 
     def fake_http(method, url, json_body=None, headers=None):
+        if url.endswith('/robots.txt'):
+            scraper.robots_calls.append(url)
+            return robots
         scraper.calls.append((method, url, json_body))
         return answer(method, url, json_body)
     scraper.http = fake_http
@@ -241,6 +249,75 @@ class NewtypeScraperTests(FeedTestBase):
         self.assertEqual((result.status, result.updated), ('success', 2))
         self.assertEqual([self.fresh(0).price, self.fresh(1).price], [Decimal('20.00')] * 2)
         self.assertFalse(ScrapeJob.objects.exists())
+
+    def test_robots_txt_disallowing_the_feed_stops_before_asking(self):
+        """robots.txt says no to the listing API: it is never called and nothing changes."""
+        robots = (200, b'User-agent: *\nDisallow: /api/\n', None)
+        scraper = wire(NewtypeScraper(), self.listing, robots=robots)
+        self.assertEqual(scraper.run().status, 'failed')
+        self.assertEqual(scraper.calls, [])
+        self.assertIn('robots.txt disallows /api/collection-filter', ScrapeJob.objects.get().errors)
+        self.assertEqual(self.fresh(0).price, Decimal('20.00'))
+
+    def test_robots_txt_disallowing_lookups_skips_them(self):
+        """Listing allowed, product pages disallowed: the missing row is left as it is."""
+        def answer(method, url, body):
+            return nt_page([nt_node('hg-zaku-ii', '18.99')] if body['browseHandle'] == 'type-model_kit' else [])
+        scraper = wire(NewtypeScraper(), answer, robots=(200, b'User-agent: *\nDisallow: /p/\n', None))
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertEqual([url for _, url, _ in scraper.calls], [newtype.API_URL] * 2)
+        self.assertEqual((self.fresh(0).price, self.fresh(1).price), (Decimal('18.99'), Decimal('20.00')))
+        self.assertIn('lookup-skipped', ScrapeJob.objects.get().errors)
+
+    def test_robots_txt_crawl_delay_is_used_and_read_once(self):
+        """A Crawl-delay longer than our gap becomes the gap; robots.txt is read once per run."""
+        robots = (200, b'User-agent: *\nCrawl-delay: 20\nDisallow: /cart\n', None)
+        scraper = wire(NewtypeScraper(), self.listing, robots=robots)
+        self.assertEqual(scraper.run().status, 'success')
+        self.assertEqual(len(scraper.robots_calls), 1)
+        gaps = [call.args[0] for call in self.sleep.call_args_list]
+        self.assertTrue(gaps and all(gap >= 20 for gap in gaps))
+
+    def test_unreadable_robots_txt_or_huge_delay_stops_the_run(self):
+        """robots.txt down (5xx), blocked, or asking for an hour between requests: no crawling."""
+        for robots in ((500, b'', None), (403, b'', None), (200, b'User-agent: *\nCrawl-delay: 3600\n', None)):
+            scraper = wire(NewtypeScraper(), self.listing, robots=robots)
+            self.assertEqual(scraper.run(dry_run=True).status, 'failed')
+            self.assertEqual(scraper.calls, [])
+
+
+class RobotsRulesTests(SimpleTestCase):
+    """robots.txt matching: longest rule wins, Allow wins ties, our own group beats "*"."""
+
+    def test_usa_gundam_store_shape(self):
+        """'Allow: /' first does not open /admin; the feed and .js addresses stay allowed."""
+        rules = gundam_feed.RobotsRules('User-agent: *\nAllow: /\nDisallow: /admin\n'
+                                        'Disallow: /collections/*sort_by*\nDisallow: /collections/*filter*&*filter*\n')
+        self.assertTrue(rules.allows('/collections/rg/products.json?limit=250&page=2'))
+        self.assertTrue(rules.allows('/products/hguc-191.js'))
+        self.assertFalse(rules.allows('/admin'))
+        self.assertFalse(rules.allows('/collections/rg?sort_by=price'))
+
+    def test_newtype_shape(self):
+        """Named bot groups do not apply to us; the API and product pages are allowed."""
+        rules = gundam_feed.RobotsRules('User-agent: *\nDisallow: /policies/\nDisallow: /search\nAllow: /search/\n'
+                                        'Disallow: */collections/*filter*&*filter*\n\n'
+                                        'User-agent: Nutch\nDisallow: /\n\nUser-agent: AhrefsBot\nCrawl-delay: 10\n')
+        self.assertTrue(rules.allows('/api/collection-filter'))
+        self.assertTrue(rules.allows('/p/AbCd/h/hg-zaku-ii'))
+        self.assertFalse(rules.allows('/policies/terms-of-service'))
+        self.assertTrue(rules.allows('/search/'))
+        self.assertIsNone(rules.crawl_delay)
+
+    def test_our_group_wins_and_end_anchor(self):
+        """A catalog-check group replaces "*"; "$" anchors the end; a longer Allow beats a Disallow."""
+        rules = gundam_feed.RobotsRules('User-agent: *\nDisallow:\n\nUser-agent: catalog-check\n'
+                                        'Disallow: /*.json$\nAllow: /collections/*.json$\nCrawl-delay: 20\n')
+        self.assertFalse(rules.allows('/x/a.json'))
+        self.assertTrue(rules.allows('/collections/a.json'))
+        self.assertTrue(rules.allows('/x/a.json?page=1'))
+        self.assertEqual(rules.crawl_delay, 20)
+        self.assertTrue(gundam_feed.RobotsRules('').allows('/anything'))
 
 
 class USAGundamStoreScraperTests(FeedTestBase):
