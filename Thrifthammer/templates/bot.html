@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+
+{% block title %}About Our Price Bot (catalog-check) | ThriftHammer{% endblock %}
+{% block meta_description %}<meta name="description" content="What the ThriftHammer catalog-check bot reads, how often it visits and how a store can stop it.">{% endblock %}
+{% block robots %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+
+{% block content %}
+<div class="container" style="max-width:800px; padding: 3rem 1.5rem;">
+
+    <h1 class="section-title">About our price bot</h1>
+    <div class="gold-rule" style="margin-bottom:2rem;"></div>
+
+    <div class="privacy-body">
+
+        <p>
+            ThriftHammer compares prices on miniature and model kits. To keep those
+            prices current we run a small bot called <strong>catalog-check</strong>
+            that visits some online stores.
+        </p>
+
+        <h2>What it reads</h2>
+        <p>
+            Only public product prices and stock. It does not log in or go near
+            carts and checkout. We show each price with a link back to the store.
+        </p>
+
+        <h2>How often it visits</h2>
+        <p>
+            Twice a week. It waits at least 10 seconds between requests. It slows
+            down when your store asks it to and stops if your store says no.
+        </p>
+
+        <h2>How to spot it</h2>
+        <p>It introduces itself with this User-Agent:</p>
+        <pre style="overflow-x:auto;"><code>Mozilla/5.0 (compatible; catalog-check)</code></pre>
+        <p>
+            Requests to some stores are also signed with Web Bot Auth. Our
+            <a href="{% url 'web_bot_auth_key_directory' %}" rel="nofollow">public key is here</a>.
+        </p>
+
+        <h2>How to stop it</h2>
+        <p>Add these two lines to your robots.txt and the bot will stop reading your pages:</p>
+        <pre style="overflow-x:auto;"><code>User-agent: catalog-check
+Disallow: /</code></pre>
+        <p>
+            You can also email us at
+            <a href="mailto:Thrifthammer.com@gmail.com" style="color:var(--accent-gold);">Thrifthammer.com@gmail.com</a>.
+        </p>
+
+    </div>
+</div>
+{% endblock %}

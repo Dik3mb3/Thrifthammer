@@ -96,6 +96,9 @@ urlpatterns = [
     path('', home, name='home'),
     path('about/', about, name='about'),
     path('privacy-policy/', privacy_policy, name='privacy_policy'),
+    # What our catalog-check price bot does and how a store opts out. For store
+    # owners and bot registrations: noindex, not linked from the site or sitemap.
+    path('bot/', TemplateView.as_view(template_name='bot.html'), name='bot_info'),
     path('faq/', faq, name='faq'),
     path('newsletter/signup/', newsletter_signup, name='newsletter_signup'),
     path('sitemap.xml', sitemap, {'sitemaps': SITEMAPS}, name='django.contrib.sitemaps.views.sitemap'),

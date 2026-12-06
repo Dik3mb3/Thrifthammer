@@ -13,6 +13,7 @@ import re
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from scrapers import web_bot_auth as wba
+from scrapers.retailers import gundam_feed
 
 _TEST_STORAGES = {
     'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
@@ -96,6 +97,24 @@ class SignerTests(SimpleTestCase):
         self.assertEqual(wba.authority('https://GalacticToys.com/a?b=1'), 'galactictoys.com')
         self.assertEqual(wba.authority('https://example.test:443/'), 'example.test')
         self.assertEqual(wba.authority('http://localhost:8000/'), 'localhost:8000')
+
+
+@override_settings(STORAGES=_TEST_STORAGES)
+class BotInfoPageTests(TestCase):
+    """/bot/ tells store owners what our price bot is and how to stop it."""
+
+    def test_the_page_matches_what_the_bot_sends_and_obeys(self):
+        """The User-Agent and robots.txt name on the page are the ones the scraper really uses."""
+        response = self.client.get('/bot/')
+        self.assertContains(response, gundam_feed.USER_AGENT)
+        self.assertContains(response, f'User-agent: {gundam_feed.ROBOTS_AGENT}')
+        self.assertContains(response, 'Thrifthammer.com@gmail.com')
+        self.assertContains(response, f'at least {int(gundam_feed.DELAY_RANGE[0])} seconds')
+
+    def test_the_page_stays_out_of_search(self):
+        """It is public but noindex, and is not listed in the sitemap."""
+        self.assertContains(self.client.get('/bot/'), '<meta name="robots" content="noindex, nofollow">')
+        self.assertNotContains(self.client.get('/sitemap.xml'), '/bot/')
 
 
 @override_settings(STORAGES=_TEST_STORAGES)
