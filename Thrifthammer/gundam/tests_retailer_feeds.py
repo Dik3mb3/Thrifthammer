@@ -1,6 +1,6 @@
 """
 Tests for the Gundam catalogue-feed scrapers (Newtype, USA Gundam Store, Galactic Toys,
-Gundam Place Store, HobbyLink Japan) and their command.
+Gundam Place Store, HobbyLink Japan, Gundam Planet) and their command.
 
 No network: every store answer comes from a fake ``http``. Run with
     python manage.py test gundam.tests_retailer_feeds --settings=thrifthammer.test_settings
@@ -28,7 +28,7 @@ from products.models import Retailer
 from scrapers.models import ScrapeJob
 from scrapers import web_bot_auth
 from scrapers.retailers import (
-    galactic_toys, gundam_feed, gundam_place_store, hobbylink_japan, newtype, usa_gundam_store,
+    galactic_toys, gundam_feed, gundam_place_store, gundam_planet, hobbylink_japan, newtype, usa_gundam_store,
 )
 from scrapers.retailers.galactic_toys import GalacticToysScraper
 from scrapers.retailers.newtype import NewtypeScraper
@@ -754,6 +754,132 @@ class GundamPlaceStoreScraperTests(FeedTestBase):
         self.assertIsNone(gundam_place_store._NoRedirect().redirect_request(None, None, 301, '', {}, 'x'))
 
 
+GP = gundam_planet.BASE_URL
+GP_ROBOTS = (  # the rules for * in www.gundamplanet.com/robots.txt as read 2026-12-04 (abridged, same paths)
+    'User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /cart/\nDisallow: /checkout\nDisallow: /checkouts/\n'
+    'Disallow: /orders\nDisallow: /account\nDisallow: /cart.js\nDisallow: /recommendations/products\n'
+    'Disallow: /collections/*sort_by*\nDisallow: /collections/*+*\nDisallow: /collections/*filter*&*filter*\n'
+    'Disallow: /*?*oseid=*\nDisallow: /*?*preview_theme_id=*\n')
+
+
+def gp_product(handle, prices, available=True):
+    """One product the way the Shopify collection feed returns it."""
+    return {'handle': handle, 'title': 'Kit', 'variants': [{'price': p, 'available': available} for p in prices]}
+
+
+@override_settings(WEB_BOT_AUTH_KEY=GT_TEST_KEY)
+class GundamPlanetScraperTests(FeedTestBase):
+    """Gundam Planet: the store-wide feed page by page, look-ups for the rest, signed requests, links kept."""
+
+    slug = 'gundam-planet'
+    urls = tuple(f'{GP}/products/{h}' for h in ('hg-zaku-ii', 'mg-sazabi', 'rg-nu', 'removed-kit'))
+
+    def answer(self, method, url, body):
+        """Page 1 is full (forces page 2); rg-nu only on its own page; removed-kit is 404."""
+        if url == f'{GP}/collections/all/products.json?limit=250&page=1':
+            filler = [gp_product(f'filler-{i}', ['1.00']) for i in range(249)]
+            return ok({'products': filler + [gp_product('hg-zaku-ii', ['18.95'])]})
+        if url == f'{GP}/collections/all/products.json?limit=250&page=2':
+            return ok({'products': [gp_product('mg-sazabi', ['64.95', '59.95'], available=False)]})
+        if url == f'{GP}/products/rg-nu.js':
+            return ok({'available': True, 'variants': [{'price': 4195}]})
+        return 404, b'', None
+
+    def make(self, answer=None):
+        """A scraper wired to the fake store (robots.txt = the real rules)."""
+        return wire(gundam_planet.GundamPlanetScraper(), answer or self.answer, robots=(200, GP_ROBOTS.encode(), None))
+
+    def test_handle_is_read_from_the_stored_link(self):
+        """Gundam Planet product links give their handle; other sites and other pages give None."""
+        scraper = gundam_planet.GundamPlanetScraper()
+        self.assertEqual(scraper.key_from_url(f'{GP}/products/HG-Zaku-II'), 'hg-zaku-ii')
+        self.assertEqual(scraper.key_from_url('https://gundamplanet.com/products/rg-nu'), 'rg-nu')
+        self.assertIsNone(scraper.key_from_url('https://www.usagundamstore.com/products/rg-nu'))
+        self.assertIsNone(scraper.key_from_url(f'{GP}/collections/all'))
+
+    def test_run_refreshes_every_row_and_never_touches_links(self):
+        """Feed rows refresh (lowest variant, any available), a look-up refreshes, a 404 blanks, links stay."""
+        result = self.make().run()
+        self.assertEqual((result.status, result.rows, result.found, result.blanked), ('success', 4, 4, 1))
+        self.assertEqual([(self.fresh(i).price, self.fresh(i).in_stock) for i in range(4)], [
+            (Decimal('18.95'), True), (Decimal('59.95'), False), (Decimal('41.95'), True), (None, False)])
+        self.assertEqual([self.fresh(i).url for i in range(4)], list(self.urls))
+        self.assertEqual([self.fresh(i).listing_title for i in range(4)], [f'Store title {i}' for i in range(4)])
+
+    def test_only_allowed_addresses_are_requested(self):
+        """Two feed pages, then one look-up per missing row; robots.txt allows every one."""
+        scraper = self.make()
+        scraper.run()
+        paths = [url[len(GP):] for _, url, _ in scraper.calls]
+        self.assertEqual(paths, ['/collections/all/products.json?limit=250&page=1',
+                                 '/collections/all/products.json?limit=250&page=2',
+                                 '/products/rg-nu.js', '/products/removed-kit.js'])
+        rules = gundam_feed.RobotsRules(GP_ROBOTS)
+        self.assertTrue(all(rules.allows(path) for path in paths))
+        self.assertEqual(scraper.robots_calls, [f'{GP}/robots.txt'])
+
+    def test_msrp_is_never_touched(self):
+        """Some kits use the Gundam Planet price as MSRP; a refresh changes the row only, not the kit."""
+        product = self.rows[0].product
+        product.msrp = Decimal('25.00')
+        product.save(update_fields=['msrp'])
+        self.make().run()
+        self.assertEqual(Product.objects.get(id=product.id).msrp, Decimal('25.00'))
+        self.assertEqual(self.fresh(0).price, Decimal('18.95'))
+
+    def test_a_block_changes_nothing(self):
+        """A 403 on a feed page stops the run; nothing is written."""
+        def answer(method, url, body):
+            return (403, b'', None) if url.endswith('page=2') else self.answer(method, url, body)
+        self.assertEqual(self.make(answer).run().status, 'failed')
+        self.assertEqual([self.fresh(i).price for i in range(4)], [Decimal('20.00')] * 4)
+
+    def test_dry_run_writes_nothing(self):
+        """A dry run reads the store and changes no row and no job."""
+        result = self.make().run(dry_run=True)
+        self.assertEqual((result.status, result.updated, result.blanked), ('success', 3, 1))
+        self.assertEqual([self.fresh(i).price for i in range(4)], [Decimal('20.00')] * 4)
+        self.assertFalse(ScrapeJob.objects.exists())
+
+    @override_settings(WEB_BOT_AUTH_KEY='')
+    def test_without_a_key_the_store_is_not_contacted(self):
+        """No signing key: the run fails before any request, robots.txt included."""
+        scraper = self.make()
+        self.assertEqual(scraper.run().status, 'failed')
+        self.assertEqual((scraper.calls, scraper.robots_calls), ([], []))
+        self.assertIn('WEB_BOT_AUTH_KEY', ScrapeJob.objects.get().errors)
+
+    def test_every_request_is_signed(self):
+        """The real http() adds the Web Bot Auth headers for Gundam Planet, and the signature verifies."""
+        sent = []
+
+        class Answer:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{}'
+
+        def fake_urlopen(request, timeout):
+            sent.append(request)
+            return Answer()
+        with mock.patch.object(gundam_feed.urllib.request, 'urlopen', fake_urlopen):
+            gundam_planet.GundamPlanetScraper().http('GET', f'{GP}/robots.txt')
+        headers = {name.lower(): value for name, value in sent[0].header_items()}
+        self.assertEqual(headers['user-agent'], gundam_feed.USER_AGENT)
+        params = headers['signature-input'].split('=', 1)[1]
+        signature = base64.b64decode(headers['signature'][len('sig1=:'):-1])
+        base = web_bot_auth.signature_base([('"@authority"', 'www.gundamplanet.com'),
+                                            ('"signature-agent"', '"https://thrifthammer.com"')], params)
+        public = web_bot_auth.public_key(web_bot_auth.seed_from_text(GT_TEST_KEY))
+        self.assertTrue(web_bot_auth.verify(public, base.encode('ascii'), signature))
+
+
 HLJ = hobbylink_japan.BASE_URL
 HLJ_ROBOTS = (  # hlj.com/robots.txt as read 2026-12-04
     'user-agent:*\nallow:/\ndisallow:/account/\ndisallow:/relatedproducts/\n'
@@ -942,6 +1068,7 @@ class CommandTests(TestCase):
         self.assertNotIn('galactic-toys', out.getvalue())  # only runs when named
         self.assertNotIn('gundam-place-store', out.getvalue())
         self.assertNotIn('hobbylink-japan', out.getvalue())
+        self.assertNotIn('gundam-planet', out.getvalue())
         self.assertIn('the store was not contacted', ScrapeJob.objects.get().errors)
 
     def test_new_files_never_write_a_url(self):
@@ -952,6 +1079,7 @@ class CommandTests(TestCase):
                      'scrapers/retailers/gundam_feed.py', 'scrapers/retailers/newtype.py',
                      'scrapers/retailers/usa_gundam_store.py', 'scrapers/retailers/galactic_toys.py',
                      'scrapers/retailers/gundam_place_store.py', 'scrapers/retailers/hobbylink_japan.py',
+                     'scrapers/retailers/gundam_planet.py', 'gundam/management/commands/update_gundam_amazon_prices.py',
                      'scrapers/web_bot_auth.py', 'scrapers/views.py'):
             tree = ast.parse((base / name).read_text(encoding='utf-8'))
             self.assertEqual(rule._violations(tree), [], name)
