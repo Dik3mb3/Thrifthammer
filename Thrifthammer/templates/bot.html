@@ -32,7 +32,7 @@
 
         <h2>How to spot it</h2>
         <p>It introduces itself with this User-Agent:</p>
-        <pre style="overflow-x:auto;"><code>Mozilla/5.0 (compatible; catalog-check)</code></pre>
+        <pre style="overflow-x:auto; margin-bottom:1rem;"><code>Mozilla/5.0 (compatible; catalog-check)</code></pre>
         <p>
             Requests to some stores are also signed with Web Bot Auth. Our
             <a href="{% url 'web_bot_auth_key_directory' %}" rel="nofollow">public key is here</a>.
@@ -40,7 +40,7 @@
 
         <h2>How to stop it</h2>
         <p>Add these two lines to your robots.txt and the bot will stop reading your pages:</p>
-        <pre style="overflow-x:auto;"><code>User-agent: catalog-check
+        <pre style="overflow-x:auto; margin-bottom:1rem;"><code>User-agent: catalog-check
 Disallow: /</code></pre>
         <p>
             You can also email us at
