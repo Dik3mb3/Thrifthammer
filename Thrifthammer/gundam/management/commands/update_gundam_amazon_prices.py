@@ -33,7 +33,10 @@ from django.utils import timezone
 
 from gundam.models import CurrentPrice
 from products.models import Retailer
-from scrapers.retailers.amazon_creators import AmazonCreatorsClient, extract_asin
+from scrapers.retailers.amazon_creators import _BATCH_SIZE, _CALL_DELAY, AmazonCreatorsClient, extract_asin
+
+# Seconds to wait before the second and the third try of one GetItems call that timed out.
+_RETRY_WAITS = (5, 15)
 
 
 class Command(BaseCommand):
@@ -60,7 +63,7 @@ class Command(BaseCommand):
             return
         self.stdout.write(f'Looking up {len(by_asin)} ASINs via Creators API...')
         try:
-            answers = AmazonCreatorsClient().get_items_batched(list(by_asin))
+            answers = self._lookup(AmazonCreatorsClient(), list(by_asin))
         except requests.HTTPError as exc:
             body = exc.response.text[:500] if exc.response is not None else ''
             raise CommandError(f'Amazon API error: {exc} {body}; nothing was changed')
@@ -70,6 +73,29 @@ class Command(BaseCommand):
         self._summary(counts, [asin for asin in by_asin if asin not in answers], options['dry_run'])
         if counts['failed']:
             raise CommandError(f'{counts["failed"]} rows could not be saved')
+
+    def _lookup(self, client, asins):
+        """Ask Amazon about every ASIN, 10 per call, pausing between calls like the shared client does."""
+        answers = {}
+        batches = [asins[i:i + _BATCH_SIZE] for i in range(0, len(asins), _BATCH_SIZE)]
+        for index, batch in enumerate(batches, 1):
+            if index > 1:
+                time.sleep(_CALL_DELAY)
+            answers.update(self._get_batch(client, batch, index, len(batches)))
+        return answers
+
+    def _get_batch(self, client, batch, number, total):
+        """One GetItems call. A timeout or dropped connection is retried twice, so one slow answer
+        from Amazon does not abandon a run of over a hundred calls; any other error is raised."""
+        for attempt in range(len(_RETRY_WAITS) + 1):
+            try:
+                return client.get_items(batch)
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                if attempt == len(_RETRY_WAITS):
+                    raise
+                self.stdout.write(self.style.WARNING(
+                    f'Batch {number}/{total}: {type(exc).__name__}, trying again in {_RETRY_WAITS[attempt]} s'))
+                time.sleep(_RETRY_WAITS[attempt])
 
     def _rows_by_asin(self, retailer, options):
         """Our active Gundam Amazon rows with a link, grouped by ASIN (two kits may share one)."""

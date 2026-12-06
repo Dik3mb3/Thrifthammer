@@ -56,10 +56,11 @@ class GundamAmazonRefreshTests(TestCase):
     def run_command(self, answers, *args):
         """Run the command with a fake Creators API answering ``answers``; returns the fake's calls."""
         client = mock.Mock()
-        client.get_items_batched.side_effect = (answers if callable(answers) else lambda asins: answers)
-        with mock.patch.object(amazon_cmd, 'AmazonCreatorsClient', return_value=client):
+        client.get_items.side_effect = (answers if callable(answers) else lambda asins: answers)
+        with mock.patch.object(amazon_cmd, 'AmazonCreatorsClient', return_value=client), \
+                mock.patch.object(amazon_cmd.time, 'sleep'):
             call_command('update_gundam_amazon_prices', *args, stdout=StringIO())
-        return client.get_items_batched.call_args_list
+        return client.get_items.call_args_list
 
     def fresh(self, row):
         """Reload one row."""
@@ -101,6 +102,35 @@ class GundamAmazonRefreshTests(TestCase):
         with self.assertRaises(CommandError):
             self.run_command(broken)
         self.assertEqual([self.fresh(r).price for r in self.rows[:3]], [Decimal('20.00'), Decimal('20.00'), Decimal('60.00')])
+
+    def test_one_slow_answer_is_retried_and_the_run_carries_on(self):
+        """A timeout on one call is tried again; the run then completes and saves the prices."""
+        answer = {'B000000001': {'price': Decimal('17.50'), 'in_stock': True}}
+        tries = []
+
+        def slow_once(asins):
+            tries.append(asins)
+            if len(tries) == 1:
+                raise requests.ReadTimeout('Read timed out')
+            return answer
+        calls = self.run_command(slow_once)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.fresh(self.rows[0]).price, Decimal('17.50'))
+
+    def test_a_call_that_keeps_timing_out_fails_loudly_and_changes_nothing(self):
+        """Three timeouts in a row stop the run with an error; no row changes."""
+        def always_slow(asins):
+            raise requests.ConnectionError('connection dropped')
+        with self.assertRaises(CommandError):
+            self.run_command(always_slow)
+        self.assertEqual([self.fresh(r).price for r in self.rows[:3]], [Decimal('20.00'), Decimal('20.00'), Decimal('60.00')])
+
+    def test_more_than_ten_asins_go_out_ten_at_a_time(self):
+        """The ASINs are sent in batches of 10, like the shared client does."""
+        for number in range(4, 17):
+            self.row(f'Extra {number}', f'B0000000{number:02d}', '5.00')
+        calls = self.run_command({})
+        self.assertEqual([len(call.args[0]) for call in calls], [10, 5])
 
 
 class FakeEbay:
