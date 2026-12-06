@@ -109,7 +109,8 @@ class BotInfoPageTests(TestCase):
         self.assertContains(response, gundam_feed.USER_AGENT)
         self.assertContains(response, f'User-agent: {gundam_feed.ROBOTS_AGENT}')
         self.assertContains(response, 'Thrifthammer.com@gmail.com')
-        self.assertContains(response, f'at least {int(gundam_feed.DELAY_RANGE[0])} seconds')
+        text = ' '.join(response.content.decode().split())  # line breaks in the page do not matter
+        self.assertIn(f'at least {int(gundam_feed.DELAY_RANGE[0])} seconds', text)
 
     def test_the_page_stays_out_of_search(self):
         """It is public but noindex, and is not listed in the sitemap."""
