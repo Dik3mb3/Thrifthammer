@@ -11,9 +11,32 @@
 <meta property="og:url" content="https://thrifthammer.com/gundam/{{ product.slug }}/">
 {% if product.image_url %}<meta property="og:image" content="{{ product.image_url }}">{% endif %}
 <style>
-  /* Price Comparison and Ships From Japan share column widths so their columns line up.
-     Phones (the 768px breakpoint where the tables scroll sideways) keep the normal layout. */
-  @media (min-width: 769px) {
+  /* Phones: the single column may shrink to the screen and both price tables fit
+     inside it. Without this the tables' minimum width pushes the page off the right edge. */
+  @media (max-width: 768px) {
+    .gundam-detail .product-layout { grid-template-columns: minmax(0, 1fr); }
+    .gundam-detail .price-table { min-width: 0; }
+  }
+  @media (max-width: 599.98px) {
+    .gundam-detail .price-table th, .gundam-detail .price-table td { padding-left: 6px; padding-right: 6px; }
+    .gundam-detail .price-table th { letter-spacing: 0.06em; }
+    .gundam-detail .price-table .badge { white-space: nowrap; font-size: 0.65rem; padding-left: 6px; padding-right: 6px; }
+    .gundam-detail .price-table .btn-sm { padding-left: 0.7rem; padding-right: 0.7rem; }
+    /* Same column widths in both tables; the retailer name takes what is left. */
+    .gundam-detail .price-table { table-layout: fixed; }
+    .gundam-detail .price-table th:nth-child(2) { width: 76px; }
+    .gundam-detail .price-table th:nth-child(3) { width: 94px; }
+    .gundam-detail .price-table th:nth-child(4) { width: 78px; }
+  }
+  @media (max-width: 360px) {
+    .gundam-detail .price-table .badge { white-space: normal; text-align: center; letter-spacing: 0.02em; padding-left: 4px; padding-right: 4px; }
+    .gundam-detail .price-table .btn-ext::after { display: none; }
+    .gundam-detail .price-table th:nth-child(2) { width: 72px; }
+    .gundam-detail .price-table th:nth-child(3) { width: 74px; }
+    .gundam-detail .price-table th:nth-child(4) { width: 58px; }
+  }
+  /* Price Comparison and Ships From Japan share column widths so their columns line up. */
+  @media (min-width: 600px) {
     .gundam-detail .price-table { table-layout: fixed; }
     .gundam-detail .price-table th:nth-child(1) { width: 35%; }
     .gundam-detail .price-table th:nth-child(2) { width: 18%; }
