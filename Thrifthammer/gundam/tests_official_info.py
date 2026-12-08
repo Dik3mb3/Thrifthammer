@@ -1,7 +1,9 @@
 """Tests for the official Bandai links and kit write-up on Gundam product pages."""
 from django.test import TestCase, override_settings
 
-from .models import Product, Series
+from products.models import Retailer
+
+from .models import CurrentPrice, Product, Series
 
 _TEST_STORAGES = {
     'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
@@ -71,3 +73,28 @@ class OfficialInfoPageTest(TestCase):
         """Lines missing either side of the colon are skipped; later colons stay in the value."""
         kit = Product(kit_facts='Scale: 1/60\n: no label\nNo value:\nSize: 2:1')
         self.assertEqual(kit.fact_list, [('Scale', '1/60'), ('Size', '2:1')])
+
+
+@override_settings(STORAGES=_TEST_STORAGES)
+class AffiliateDisclosureTest(TestCase):
+    """Kit pages with price links carry the affiliate disclosure above the table."""
+
+    _LINE = 'earns a small commission on Amazon, eBay, and Newtype purchases'
+
+    def setUp(self):
+        """Create one kit with a price and one without."""
+        series = Series.objects.create(name='Mobile Suit Test Gundam')
+        priced = Product.objects.create(name='HG Priced Kit', slug='hg-priced-kit', series=series)
+        Product.objects.create(name='HG Unpriced Kit', slug='hg-unpriced-kit', series=series)
+        shop = Retailer.objects.create(name='eBay', slug='ebay')
+        CurrentPrice.objects.create(product=priced, retailer=shop, price=20, url='https://www.ebay.com/itm/1')
+
+    def test_disclosure_sits_between_the_heading_and_the_table(self):
+        """The line follows the Price Comparison heading and comes before the first buy link."""
+        html = self.client.get('/gundam/hg-priced-kit/').content.decode()
+        self.assertLess(html.index('>Price Comparison</h3>'), html.index(self._LINE))
+        self.assertLess(html.index(self._LINE), html.index('class="price-table-wrap"'))
+
+    def test_no_disclosure_without_price_links(self):
+        """A kit with no prices has nothing to disclose."""
+        self.assertNotIn(self._LINE, self.client.get('/gundam/hg-unpriced-kit/').content.decode())

@@ -338,6 +338,16 @@ class PagesShowStoredLinksTest(TestCase):
         for url in urls.values():
             self._assert_buy_link(html, url)
 
+    def test_affiliate_disclosures(self):
+        """The product page names every program and the footer carries Amazon's required sentence."""
+        product = Product.objects.create(
+            name='Kit', slug='kit', msrp=Decimal('40.00'), category=Category.objects.create(name='40K', slug='40k'))
+        CurrentPrice.objects.create(
+            product=product, retailer=self._retailer('amazon'), price=Decimal('30.00'), in_stock=True, url=AMAZON_URL)
+        html = self.client.get(reverse('products:detail', kwargs={'slug': product.slug})).content.decode()
+        self.assertIn('small commission on Amazon, eBay, Noble Knight, and Firestorm Games purchases', html)
+        self.assertIn('As an Amazon Associate I earn from qualifying purchases.', html)
+
 
 @override_settings(**CAMPAIGNS)
 class CheckAffiliateUrlsCommandTest(TestCase):
