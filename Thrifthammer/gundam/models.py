@@ -160,6 +160,28 @@ class Product(models.Model):
     )
 
     description = models.TextField(blank=True)
+    # Official Bandai information. All optional: a section only appears on the
+    # product page once its field is filled in.
+    official_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text="Bandai's official product page for this kit.",
+    )
+    manual_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text="Bandai's online instruction manual. Link only, never copy or re-host the file.",
+    )
+    highlights = models.TextField(
+        blank=True, default='',
+        help_text='Kit features, one per line.',
+    )
+    box_contents = models.TextField(
+        blank=True, default='',
+        help_text='What comes in the box, one item per line.',
+    )
+    kit_facts = models.TextField(
+        blank=True, default='',
+        help_text='One "Label: value" per line, e.g. "Height: about 380 mm".',
+    )
     image_url = models.URLField(blank=True)
     msrp = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
@@ -190,6 +212,27 @@ class Product(models.Model):
         if not self.slug:
             self.slug = slugify(self.name)
         super().save(*args, **kwargs)
+
+    @staticmethod
+    def _lines(text):
+        """Return the non-blank lines of a one-item-per-line field."""
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    @property
+    def highlight_list(self):
+        """Kit features as a list."""
+        return self._lines(self.highlights)
+
+    @property
+    def box_list(self):
+        """Box contents as a list."""
+        return self._lines(self.box_contents)
+
+    @property
+    def fact_list(self):
+        """(label, value) pairs from kit_facts; a line without both parts is skipped."""
+        pairs = (line.partition(':') for line in self._lines(self.kit_facts))
+        return [(label.strip(), value.strip()) for label, _, value in pairs if label.strip() and value.strip()]
 
     def get_cheapest_price(self):
         """Return the cheapest in-stock CurrentPrice, falling back to cheapest overall (ships-from-Japan rows excluded)."""

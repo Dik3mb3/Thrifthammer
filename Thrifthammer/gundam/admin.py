@@ -54,7 +54,10 @@ class ProductAdmin(admin.ModelAdmin):
             'fields': ('handle', 'barcode'),
         }),
         ('Content', {
-            'fields': ('description', 'image_url'),
+            'fields': ('description', 'highlights', 'box_contents', 'kit_facts', 'image_url'),
+        }),
+        ('Official Bandai links', {
+            'fields': ('official_url', 'manual_url'),
         }),
         ('Pricing', {
             'fields': ('msrp', 'cheapest_current_price'),

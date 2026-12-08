@@ -20,6 +20,19 @@
     .gundam-detail .price-table th:nth-child(3) { width: 25%; }
     .gundam-detail .price-table th:nth-child(4) { width: 22%; }
   }
+  /* Manual button under the picture, as wide as the picture card at each screen size. */
+  .gundam-detail .gundam-manual { width: 100%; margin-top: var(--sp-4); }
+  @media (max-width: 768px) { .gundam-detail .gundam-manual { max-width: 320px; margin: 0 0 var(--sp-4); } }
+  @media (max-width: 640px) { .gundam-detail .gundam-manual { max-width: 260px; } }
+  @media (max-width: 380px) { .gundam-detail .gundam-manual { max-width: 220px; } }
+  .gundam-detail .product-description h4 {
+    font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em;
+    color: var(--text-muted); margin: var(--sp-5) 0 var(--sp-2);
+  }
+  .gundam-detail .product-description ul { padding-left: 1.2rem; list-style: disc; }
+  .gundam-detail .kit-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem var(--sp-4); }
+  .gundam-detail .kit-facts dt { color: var(--text-muted); }
+  .gundam-detail .kit-facts dd { margin: 0; color: var(--text-primary); }
 </style>
 {% endblock %}
 
@@ -54,6 +67,12 @@
         <div class="product-image-placeholder" aria-hidden="true"></div>
         {% endif %}
       </div>
+      {% if product.manual_url %}
+      <a href="{{ product.manual_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary gundam-manual">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="m9 15 3 3 3-3"/></svg>
+        Instruction Manual
+      </a>
+      {% endif %}
     </div>
 
     <div>
@@ -100,6 +119,14 @@
         <div class="best-price-label">MSRP</div>
         <div class="best-price-amount">${{ product.msrp }}</div>
         <p style="font-size:0.82rem;color:var(--text-muted);margin-top:var(--sp-2);">No retailer prices tracked yet.</p>
+      </div>
+      {% endif %}
+
+      {% if product.official_url %}
+      <div class="product-actions">
+        <a href="{{ product.official_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-ext">
+          See Bandai Official Page
+        </a>
       </div>
       {% endif %}
 
@@ -196,6 +223,31 @@
       </table>
       </div>
       <p style="font-size:0.78rem;color:var(--text-muted);line-height:1.5;margin-bottom:var(--sp-8);">*Shipping costs from Japan vary based on order volume, weight, and size. Your total cost will be higher than the price stated above.</p>
+      {% endif %}
+
+      {% if product.description or product.highlights or product.box_contents or product.kit_facts %}
+      <div class="product-description">
+        <h3>About This Kit</h3>
+        {% if product.description %}{{ product.description|linebreaks }}{% endif %}
+        {% with features=product.highlight_list %}
+        {% if features %}
+        <h4>Features</h4>
+        <ul>{% for item in features %}<li>{{ item }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% endwith %}
+        {% with box=product.box_list %}
+        {% if box %}
+        <h4>In the Box</h4>
+        <ul>{% for item in box %}<li>{{ item }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% endwith %}
+        {% with facts=product.fact_list %}
+        {% if facts %}
+        <h4>Kit Details</h4>
+        <dl class="kit-facts">{% for label, value in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+        {% endif %}
+        {% endwith %}
+      </div>
       {% endif %}
 
     </div>
