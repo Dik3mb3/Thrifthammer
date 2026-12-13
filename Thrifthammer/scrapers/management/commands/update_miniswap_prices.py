@@ -7,6 +7,7 @@ Usage:
     python manage.py update_miniswap_prices --limit 200            # the 200 stalest pages
     python manage.py update_miniswap_prices --boxed-only           # "New in Box" listings only, no "On Sprue"
     python manage.py update_miniswap_prices --limit 0 --gap 3-6    # every page, 3-6 s apart (a faster, riskier pace)
+    python manage.py update_miniswap_prices --no-cooldown          # run even within an hour of a blocked run
 
 Only refreshes rows that already exist (total price, shipping, the listing's title, in stock or out
 of stock). It never creates rows and never writes a link. Miniswap's terms ban automated requests,
@@ -54,6 +55,8 @@ class Command(BaseCommand):
                             help=f'Pages per saved chunk (default {DEFAULT_CHUNK}).')
         parser.add_argument('--boxed-only', action='store_true',
                             help='Only "New in Box" listings count (leave out "On Sprue").')
+        parser.add_argument('--no-cooldown', action='store_true',
+                            help='Do not wait an hour after a blocked run (a new block still stops this run at once).')
         parser.add_argument('--gap', default='',
                             help=f'Seconds between two requests as LOW-HIGH, for example 3-6 (default '
                                  f'{PAGE_DELAY[0]:g}-{PAGE_DELAY[1]:g}; never under {MIN_GAP:g}).')
@@ -76,7 +79,7 @@ class Command(BaseCommand):
         dry_run, chunk = options['dry_run'], max(1, options['chunk'])
         gap = self.parse_gap(options['gap'])
         remaining = options['limit'] if options['limit'] and options['limit'] > 0 else None
-        waiting = self._cooldown_message()
+        waiting = '' if options['no_cooldown'] else self._cooldown_message()
         if waiting:
             self.stdout.write(f'miniswap: {waiting}')
             return

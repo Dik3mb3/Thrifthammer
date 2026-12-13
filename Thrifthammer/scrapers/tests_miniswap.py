@@ -544,6 +544,17 @@ class CommandTests(TestCase):
         self.assertIsNone(error)
         self.assertEqual(self.prices()[0], Decimal('55.00'))
 
+    def test_no_cooldown_option_runs_right_after_a_block(self):
+        """--no-cooldown skips the wait, and a new block still stops the run at once."""
+        self.blocked_job(minutes_ago=10)
+        _, error = self.run_command(answer_for, '--no-cooldown')
+        self.assertIsNone(error)
+        self.assertEqual(self.prices()[0], Decimal('55.00'))
+        self.blocked_job(minutes_ago=1)
+        _, error = self.run_command(lambda url: (403, b'', None), '--no-cooldown')
+        self.assertIsNotNone(error)
+        self.assertEqual(self.prices()[0], Decimal('55.00'))
+
     def test_only_a_block_causes_a_cooldown(self):
         """A failed run for another reason, or a successful one, does not hold the next run back."""
         self.blocked_job(minutes_ago=5, errors='ABORTED: the catalogue matched only 1 of our 3 handles')
