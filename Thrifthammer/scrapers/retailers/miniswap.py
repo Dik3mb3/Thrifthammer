@@ -188,6 +188,7 @@ class MiniswapScraper(PriceRowsMixin, GundamFeedScraper):
         self.boxed_only = boxed_only
         self.due_handles = []
         self.handles_read = set()
+        self.page_negatives = {}
 
     # ------------------------------------------------------------------
     # Our rows
@@ -211,6 +212,7 @@ class MiniswapScraper(PriceRowsMixin, GundamFeedScraper):
             .order_by('last_seen', 'id')
         )
         chosen, pages = [], []
+        self.page_negatives = {}
         for entry in rows:
             key = self.key_from_url(entry.url)
             if key in self.skip or (key is None and self.skip):
@@ -220,8 +222,14 @@ class MiniswapScraper(PriceRowsMixin, GundamFeedScraper):
                     continue
                 pages.append(key)
             chosen.append(entry)
+            self._collect_negatives(key, entry.product.miniswap_negative_keywords)
         self.due_handles = pages
         return chosen
+
+    def _collect_negatives(self, key, text):
+        """Remember a row's own negative list for its page; rows that share a page (dual kits) share the lists."""
+        if key is not None and text:
+            self.page_negatives[key] = f'{self.page_negatives.get(key, "")} {text}'.strip()
 
     # ------------------------------------------------------------------
     # The pages
@@ -273,7 +281,7 @@ class MiniswapScraper(PriceRowsMixin, GundamFeedScraper):
         if page is None:
             self.notes.append(f'[unclear-page] {key}: no product data on the page; rows left unchanged')
             return None
-        page.short = rules.shortlist(page.cards, page.name, page.msrp)
+        page.short = rules.shortlist(page.cards, page.name, page.msrp, self.page_negatives.get(key, ''))
         return page
 
     def _note_block(self, exc, read):

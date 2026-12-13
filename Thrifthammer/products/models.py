@@ -333,6 +333,16 @@ class Product(models.Model):
             '"mk2" for Painting Handle XL excludes standard Mk2 handle listings.'
         ),
     )
+    miniswap_negative_keywords = models.CharField(
+        max_length=400, blank=True, default='',
+        help_text=(
+            'Space-separated words that rule out a Miniswap listing for THIS product only '
+            '(a separate list from the eBay one; matched as whole words, any case, against '
+            'the listing title). Put a phrase in double quotes. A listing id such as '
+            'item_AbC123 blocks that one listing. e.g. "5" drops "5 Orlock Gang On Sprue" '
+            'when the real kit has ten models.'
+        ),
+    )
     ebay_trust_best_match = models.BooleanField(
         default=False,
         help_text=(

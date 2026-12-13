@@ -8,6 +8,8 @@ rules are the layered filter that was used for the first capture of the Miniswap
 
 Layers (each rejection carries a reason, so every decision can be audited):
   1. The card has a price, a shipping figure, and does not ship from abroad.
+  1b. The product's own Miniswap negative list (Product.miniswap_negative_keywords, kept apart from
+     the eBay list) does not hit: a whole word or quoted phrase in the title, or the listing id.
   2. No negative keyword in the title (bits, parts, only, without, built, assembled, ...).
   3. No quantity in the title: "x3", "(5)", "squad of 5", "10 models". A count cannot be checked
      against the real box, so a listing that names one is never used.
@@ -23,6 +25,7 @@ the few cheapest cards; ``pick_winner`` then applies the shipping checks and cho
 """
 
 import re
+import shlex
 import statistics
 import unicodedata
 from decimal import Decimal
@@ -86,11 +89,42 @@ def _title_problem(title, product_name):
     return None
 
 
-def check_card(card, product_name, msrp):
+LISTING_ID_RE = re.compile(r'item_[A-Za-z0-9]+')
+
+
+def parse_negatives(text):
+    """(words and phrases, listing ids) from a product's Miniswap negative list; double quotes keep a phrase whole."""
+    try:
+        parts = shlex.split(text or '')
+    except ValueError:
+        parts = (text or '').split()
+    ids = {part for part in parts if LISTING_ID_RE.fullmatch(part)}
+    return [part for part in parts if part not in ids], ids
+
+
+def _has_word(title, word):
+    """True when ``word`` (a word or phrase) is in ``title`` as whole words, ignoring case: "5" is not in "2025"."""
+    return re.search(r'(?<![a-z0-9])' + re.escape(word.lower()) + r'(?![a-z0-9])', (title or '').lower()) is not None
+
+
+def negative_problem(card, negatives):
+    """Reason when the card hits the product's own negative list (its listing id or a word in its title), else None."""
+    if not negatives:
+        return None
+    words, ids = parse_negatives(negatives)
+    if card.get('id') in ids:
+        return f'blocked listing: {card["id"]}'
+    for word in words:
+        if _has_word(card.get('title'), word):
+            return f'product negative keyword: {word}'
+    return None
+
+
+def check_card(card, product_name, msrp, negatives=''):
     """Reason string when the card cannot be the price, else None. Shipping is not looked at here."""
     if card.get('price') is None:
         return 'no price'
-    problem = _title_problem(card['title'], product_name)
+    problem = negative_problem(card, negatives) or _title_problem(card['title'], product_name)
     if problem:
         return problem
     if msrp and card['price'] < FLOOR * msrp:
@@ -98,9 +132,9 @@ def check_card(card, product_name, msrp):
     return None
 
 
-def shortlist(cards, product_name, msrp):
+def shortlist(cards, product_name, msrp, negatives=''):
     """The cheapest cards (at most MAX_SHORTLIST) that pass every check that does not need shipping."""
-    survivors = [card for card in cards if check_card(card, product_name, msrp) is None]
+    survivors = [card for card in cards if check_card(card, product_name, msrp, negatives) is None]
     if len(survivors) >= MIN_FOR_MEDIAN:
         median = statistics.median(card['price'] for card in survivors)
         survivors = [card for card in survivors if card['price'] >= MEDIAN_FLOOR * median]

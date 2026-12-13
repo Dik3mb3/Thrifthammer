@@ -228,6 +228,38 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(rules.pick_winner(cards)['title'], 'b')        # 40.00 beats 41.98
         self.assertIsNone(rules.pick_winner([cards[2], cards[3]]))
 
+    def negated(self, title, negatives, card_id=None):
+        """Why check_card rejects a card for a product that has its own negative list (None when it passes)."""
+        card = self.card(title, 50)
+        if card_id:
+            card['id'] = card_id
+        return rules.check_card(card, 'Wulfen', Decimal('67.5'), negatives)
+
+    def test_product_negative_words_match_whole_words_only(self):
+        """A word on the product's own list drops a title that has it, in any case; "5" is not in "2025"."""
+        self.assertIsNone(self.negated('Wulfen 5', ''))
+        self.assertIn('product negative keyword: 5', self.negated('Wulfen 5', '5'))
+        self.assertIsNone(self.negated('Wulfen 2025', '5'))
+        self.assertIn('product negative keyword', self.negated('Wulfen On SPRUE', 'Sprue'))
+
+    def test_quoted_phrase_and_unbalanced_quotes(self):
+        """A quoted phrase is one entry; a stray quote falls back to plain words instead of crashing."""
+        self.assertIn('product negative keyword: on sprue', self.negated('Wulfen On Sprue', '"on sprue"'))
+        self.assertIsNone(self.negated('Wulfen', "Ma'ak"))
+        self.assertIn('product negative keyword: 5', self.negated('Wulfen 5', "Ma'ak 5"))
+
+    def test_listing_id_blocks_only_that_listing(self):
+        """An id on the list blocks that listing; the match is exact (ids are case-sensitive)."""
+        self.assertIn('blocked listing', self.negated('Wulfen', 'item_AbC123', card_id='item_AbC123'))
+        self.assertIsNone(self.negated('Wulfen', 'item_AbC123', card_id='item_abc123'))
+        self.assertIsNone(self.negated('Wulfen', 'item_AbC123', card_id='item_Other'))
+
+    def test_shortlist_applies_the_negatives(self):
+        """The shortlist drops the blocked card and keeps the rest."""
+        cards = [dict(self.card('Wulfen', 40), id='item_a'), dict(self.card('Wulfen', 50), id='item_b')]
+        self.assertEqual(len(rules.shortlist(cards, 'Wulfen', Decimal('67.5'))), 2)
+        self.assertEqual([c['id'] for c in rules.shortlist(cards, 'Wulfen', Decimal('67.5'), 'item_a')], ['item_b'])
+
 
 class RunTests(TestCase):
     """A whole run against a fake site: rows refreshed, links kept, risky answers left alone."""
@@ -437,6 +469,44 @@ class RunTests(TestCase):
         """Eight pages in a row that cannot be read mean something is wrong: nothing is changed."""
         self.assertEqual(wire(MiniswapScraper(), lambda url: (500, b'', None)).run().status, 'failed')
         self.assertEqual(self.fresh('wulfen').price, Decimal('45.00'))
+
+    def set_negatives(self, slug, text):
+        """Give one product its own Miniswap negative list."""
+        Product.objects.filter(id=self.rows[slug].product_id).update(miniswap_negative_keywords=text)
+
+    def test_blocked_listing_id_hands_the_page_to_the_next_listing(self):
+        """Blocking the cheapest listing's id moves the row to the next believable one; other rows are untouched."""
+        self.set_negatives('wulfen', 'item_w1')
+        result = wire(MiniswapScraper()).run()
+        self.assertEqual(result.status, 'success', result.reason)
+        wulfen = self.fresh('wulfen')
+        self.assertEqual((wulfen.price, wulfen.shipping_cost), (Decimal('49.88'), Decimal('0.00')))
+        self.assertEqual(self.fresh('ghostkeel').price, Decimal('84.74'))
+
+    def test_negative_word_drops_every_listing_with_that_word(self):
+        """A word on the product's own list drops each listing whose title has it, here both On Sprue cards."""
+        self.set_negatives('wulfen', 'sprue')
+        wire(MiniswapScraper()).run()
+        wulfen = self.fresh('wulfen')
+        self.assertEqual((wulfen.price, wulfen.listing_title), (Decimal('67.01'), f'Wulfen (Miniswap, checked {TODAY})'))
+
+    def test_negatives_of_one_product_do_not_touch_another(self):
+        """A word on Wulfen's list changes nothing for the Ghostkeel page."""
+        self.set_negatives('wulfen', 'sprue Ghostkeel')
+        wire(MiniswapScraper()).run()
+        self.assertEqual(self.fresh('ghostkeel').price, Decimal('84.74'))
+
+    def test_rows_that_share_a_page_share_their_negative_lists(self):
+        """Two products on one Miniswap page (a dual kit): either one's list applies to the page's listings."""
+        twin = Product.objects.create(name='Kit twin', slug='kit-twin', gw_sku='K-twin', category=self.category,
+                                      msrp=Decimal('67.50'), miniswap_negative_keywords='item_w3')
+        CurrentPrice.objects.create(product=twin, retailer=self.retailer, price=Decimal('45.00'), in_stock=True,
+                                    url=f'{SITE}{PATH}/wulfen?ref=thrifthammer')
+        self.set_negatives('wulfen', 'item_w1')
+        scraper = MiniswapScraper()
+        scraper.select_entries()
+        self.assertEqual(sorted(scraper.page_negatives[f'{PATH}/wulfen'].split()), ['item_w1', 'item_w3'])
+        self.assertEqual(scraper.page_negatives.keys() & {f'{PATH}/steady'}, set())
 
 
 class CommandTests(TestCase):
