@@ -6,6 +6,7 @@ Usage:
     python manage.py update_miniswap_prices                        # the 60 stalest pages, 15-25 s apart
     python manage.py update_miniswap_prices --limit 200            # the 200 stalest pages
     python manage.py update_miniswap_prices --boxed-only           # "New in Box" listings only, no "On Sprue"
+    python manage.py update_miniswap_prices --limit 0 --gap 3-6    # every page, 3-6 s apart (a faster, riskier pace)
 
 Only refreshes rows that already exist (total price, shipping, the listing's title, in stock or out
 of stock). It never creates rows and never writes a link. Miniswap's terms ban automated requests,
@@ -32,6 +33,7 @@ from scrapers.retailers.miniswap import PAGE_DELAY, MiniswapScraper
 
 DEFAULT_LIMIT = 60                       # pages per run when --limit is not given
 DEFAULT_CHUNK = 150
+MIN_GAP = 2.0                            # --gap may never go below this many seconds
 BLOCK_COOLDOWN = timedelta(hours=1)      # after a blocked run, wait this long before asking again
 RETAILER_SLUG = 'miniswap'
 
@@ -52,10 +54,27 @@ class Command(BaseCommand):
                             help=f'Pages per saved chunk (default {DEFAULT_CHUNK}).')
         parser.add_argument('--boxed-only', action='store_true',
                             help='Only "New in Box" listings count (leave out "On Sprue").')
+        parser.add_argument('--gap', default='',
+                            help=f'Seconds between two requests as LOW-HIGH, for example 3-6 (default '
+                                 f'{PAGE_DELAY[0]:g}-{PAGE_DELAY[1]:g}; never under {MIN_GAP:g}).')
+
+    @staticmethod
+    def parse_gap(text):
+        """'3-6' -> (3.0, 6.0); '' -> None (the scraper's own pace). Raises CommandError on anything else."""
+        if not text:
+            return None
+        try:
+            low, high = (float(part) for part in text.split('-'))
+        except ValueError:
+            raise CommandError(f'--gap must look like 3-6 (seconds), got {text!r}')
+        if low < MIN_GAP or high < low:
+            raise CommandError(f'--gap needs LOW of at least {MIN_GAP:g} s and HIGH not below LOW, got {text!r}')
+        return low, high
 
     def handle(self, *args, **options):
         """Skip during a block cooldown; else run chunks until the limit (or every page) is done."""
         dry_run, chunk = options['dry_run'], max(1, options['chunk'])
+        gap = self.parse_gap(options['gap'])
         remaining = options['limit'] if options['limit'] and options['limit'] > 0 else None
         waiting = self._cooldown_message()
         if waiting:
@@ -64,11 +83,11 @@ class Command(BaseCommand):
         done, chunks = set(), 0
         while remaining is None or remaining > 0:
             size = chunk if remaining is None else min(chunk, remaining)
-            scraper = MiniswapScraper(limit=size, skip=done, boxed_only=options['boxed_only'])
+            scraper = MiniswapScraper(limit=size, skip=done, boxed_only=options['boxed_only'], gap=gap)
             if not scraper.select_entries():
                 break
             if chunks:
-                time.sleep(random.uniform(*PAGE_DELAY))
+                time.sleep(random.uniform(*scraper.delay_range))
             chunks += 1
             self.stdout.write(f'miniswap: chunk {chunks}, {len(scraper.due_handles)} pages'
                               f'{" (dry run)" if dry_run else ""}...')

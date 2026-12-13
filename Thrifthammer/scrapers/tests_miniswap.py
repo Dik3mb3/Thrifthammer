@@ -504,6 +504,25 @@ class CommandTests(TestCase):
         self.assertIsNone(error)
         self.assertEqual(sum(price != Decimal('40.00') for price in self.prices()), 1)
 
+    def test_gap_option_sets_the_pace_and_is_validated(self):
+        """--gap 3-6 reaches the scraper (also between chunks); nonsense or under 2 s is refused before any request."""
+        seen = []
+        original = MiniswapScraper.__init__
+
+        def spy(scraper, *args, **kwargs):
+            original(scraper, *args, **kwargs)
+            seen.append(scraper.delay_range)
+        with mock.patch.object(MiniswapScraper, '__init__', spy):
+            _, error = self.run_command(answer_for, '--gap', '3-6', '--chunk', '2')
+        self.assertIsNone(error)
+        self.assertEqual(set(seen), {(3.0, 6.0)})
+        for bad in ('1-5', '6-3', 'fast', '3'):
+            calls = []
+            _, error = self.run_command(lambda url: calls.append(url) or answer_for(url), '--gap', bad)
+            self.assertIsNotNone(error, bad)
+            self.assertEqual(calls, [], bad)
+        self.assertEqual(MiniswapScraper().delay_range, PAGE_DELAY)  # no option, same slow default
+
     def test_blocked_site_exits_with_an_error(self):
         """A blocked site makes the command raise, so a scheduled run would show as failed."""
         _, error = self.run_command(lambda url: (403, b'', None))

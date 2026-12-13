@@ -176,10 +176,13 @@ class MiniswapScraper(PriceRowsMixin, GundamFeedScraper):
     retailer_slug = 'miniswap'
     label = 'miniswap'
 
-    def __init__(self, limit=None, skip=(), boxed_only=False):
-        """``limit``: most product pages to open (None = all); ``skip``: pages already done; ``boxed_only``: no On Sprue."""
+    def __init__(self, limit=None, skip=(), boxed_only=False, gap=None):
+        """
+        ``limit``: most product pages to open (None = all); ``skip``: pages already done;
+        ``boxed_only``: no On Sprue; ``gap``: (low, high) seconds between requests, PAGE_DELAY when None.
+        """
         super().__init__()
-        self.delay_range = PAGE_DELAY
+        self.delay_range = tuple(gap) if gap else PAGE_DELAY
         self.limit = limit
         self.skip = set(skip)
         self.boxed_only = boxed_only
