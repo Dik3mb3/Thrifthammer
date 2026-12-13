@@ -10,6 +10,7 @@ Layers (each rejection carries a reason, so every decision can be audited):
   1. The card has a price, a shipping figure, and does not ship from abroad.
   1b. The product's own Miniswap negative list (Product.miniswap_negative_keywords, kept apart from
      the eBay list) does not hit: a whole word or quoted phrase in the title, or the listing id.
+     Product.miniswap_search_name is a second name the title may match instead of the page name.
   2. No negative keyword in the title (bits, parts, only, without, built, assembled, ...).
   3. No quantity in the title: "x3", "(5)", "squad of 5", "10 models". A count cannot be checked
      against the real box, so a listing that names one is never used.
@@ -120,11 +121,19 @@ def negative_problem(card, negatives):
     return None
 
 
-def check_card(card, product_name, msrp, negatives=''):
+def _name_problem(title, product_name, search_names):
+    """_title_problem against the page name; a product's own search name is a second accepted name."""
+    problem = _title_problem(title, product_name)
+    if problem and any(_title_problem(title, other) is None for other in search_names):
+        return None
+    return problem
+
+
+def check_card(card, product_name, msrp, negatives='', search_names=()):
     """Reason string when the card cannot be the price, else None. Shipping is not looked at here."""
     if card.get('price') is None:
         return 'no price'
-    problem = negative_problem(card, negatives) or _title_problem(card['title'], product_name)
+    problem = negative_problem(card, negatives) or _name_problem(card['title'], product_name, search_names)
     if problem:
         return problem
     if msrp and card['price'] < FLOOR * msrp:
@@ -132,9 +141,9 @@ def check_card(card, product_name, msrp, negatives=''):
     return None
 
 
-def shortlist(cards, product_name, msrp, negatives=''):
+def shortlist(cards, product_name, msrp, negatives='', search_names=()):
     """The cheapest cards (at most MAX_SHORTLIST) that pass every check that does not need shipping."""
-    survivors = [card for card in cards if check_card(card, product_name, msrp, negatives) is None]
+    survivors = [card for card in cards if check_card(card, product_name, msrp, negatives, search_names) is None]
     if len(survivors) >= MIN_FOR_MEDIAN:
         median = statistics.median(card['price'] for card in survivors)
         survivors = [card for card in survivors if card['price'] >= MEDIAN_FLOOR * median]

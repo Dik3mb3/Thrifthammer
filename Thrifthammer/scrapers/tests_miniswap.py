@@ -260,6 +260,24 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(len(rules.shortlist(cards, 'Wulfen', Decimal('67.5'))), 2)
         self.assertEqual([c['id'] for c in rules.shortlist(cards, 'Wulfen', Decimal('67.5'), 'item_a')], ['item_b'])
 
+    def named(self, title, search_names=('Ambot Automata',), negatives=''):
+        """Why check_card rejects a card on the long-named Ambot page (None when it passes)."""
+        return rules.check_card(self.card(title, 40), 'Luther Pattern Excavation Automata "Ambot"', Decimal(55),
+                                negatives, search_names)
+
+    def test_search_name_is_a_second_accepted_name(self):
+        """The short name is rejected without the search name and accepted with it; the page name still works."""
+        self.assertIn('does not match', self.named('Ambot Automata', search_names=()))
+        self.assertIsNone(self.named('Ambot Automata'))
+        self.assertIsNone(self.named("Luther Pattern Excavation Automata 'Ambot' On Sprue"))
+        self.assertIsNotNone(self.named('Orlock Gang'))
+
+    def test_search_name_does_not_switch_other_rules_off(self):
+        """Counts, the built-in words and the product's own negative list still reject a search-name match."""
+        self.assertIn('quantity in title', self.named('Ambot Automata (2 Models)'))
+        self.assertIn('negative keyword', self.named('Ambot Automata bits'))
+        self.assertIn('product negative keyword', self.named('Ambot Automata On Sprue', negatives='sprue'))
+
 
 class RunTests(TestCase):
     """A whole run against a fake site: rows refreshed, links kept, risky answers left alone."""
@@ -507,6 +525,22 @@ class RunTests(TestCase):
         scraper.select_entries()
         self.assertEqual(sorted(scraper.page_negatives[f'{PATH}/wulfen'].split()), ['item_w1', 'item_w3'])
         self.assertEqual(scraper.page_negatives.keys() & {f'{PATH}/steady'}, set())
+
+    def test_search_name_lets_a_listing_under_another_name_win(self):
+        """With the page's own listings blocked, a listing titled with the search name is taken; else the row sells out."""
+        pages = dict(PAGES, wulfen=('Wulfen', 67.5, [('item_w9', 'Space Wolf Beasts', 40.00, '')]))
+        shipping = dict(SHIPPING, item_w9='5.00')
+
+        def answer(url):
+            return answer_for(url, pages=pages, shipping=shipping)
+
+        wire(MiniswapScraper(), answer).run()
+        self.assertFalse(self.fresh('wulfen').in_stock)
+        Product.objects.filter(id=self.rows['wulfen'].product_id).update(miniswap_search_name='Space Wolf Beasts')
+        wire(MiniswapScraper(), answer).run()
+        wulfen = self.fresh('wulfen')
+        self.assertEqual((wulfen.price, wulfen.in_stock), (Decimal('45.00'), True))
+        self.assertEqual(wulfen.listing_title, f'Space Wolf Beasts (Miniswap, checked {TODAY})')
 
 
 class CommandTests(TestCase):

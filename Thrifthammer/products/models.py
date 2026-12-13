@@ -343,6 +343,14 @@ class Product(models.Model):
             'when the real kit has ten models.'
         ),
     )
+    miniswap_search_name = models.CharField(
+        max_length=200, blank=True, default='',
+        help_text=(
+            'A second name Miniswap sellers use for this product, e.g. "Ambot Automata" for the '
+            'Luther Pattern Excavation Automata. A listing may match this name OR the Miniswap '
+            'page name (it does not replace it). Quantity, negative keyword and price rules still apply.'
+        ),
+    )
     ebay_trust_best_match = models.BooleanField(
         default=False,
         help_text=(
