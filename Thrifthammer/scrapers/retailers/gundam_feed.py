@@ -200,6 +200,10 @@ class GundamFeedScraper:
         self.requests_made = 0
         self.notes = []
         self.robots = {}  # origin -> RobotsRules, read once per run
+        # Set by a subclass when the store blocked it (403/429) after some pages were already
+        # read: the pages read are kept, the rest is left for a later run, and the run is
+        # marked failed so a person (and the command's cooldown) can see the block.
+        self.block_error = None
 
     # ------------------------------------------------------------------
     # Hooks for the subclasses
@@ -353,12 +357,15 @@ class GundamFeedScraper:
         try:
             catalogue = self.read_catalogue()
             missing = {key: rows[0].url for key, rows in by_key.items() if key not in catalogue}
-            if len(missing) > len(by_key) * (1 - MIN_COVERAGE):
+            if not self.block_error and len(missing) > len(by_key) * (1 - MIN_COVERAGE):
                 raise FeedReadError(
                     f'the catalogue matched only {len(by_key) - len(missing)} of our {len(by_key)} '
                     f'handles (under {MIN_COVERAGE:.0%}); the store may have changed its feed')
-            extra = self.check_missing(missing) if missing else {}
-            result.lookups = [self._describe_lookup(key, by_key[key], extra.get(key)) for key in missing]
+            if self.block_error:
+                extra = {}  # blocked part way: the unread pages wait for the next run, nothing is looked up
+            else:
+                extra = self.check_missing(missing) if missing else {}
+                result.lookups = [self._describe_lookup(key, by_key[key], extra.get(key)) for key in missing]
         except FeedReadError as exc:
             guard.tripped_reason = f'{exc}; nothing was changed'
             catalogue, extra = {}, {}
@@ -455,11 +462,19 @@ class GundamFeedScraper:
             result.status = 'failed'
             result.reason = (f'{len(guard.blank_candidates)} rows looked gone, more than the '
                              f'{guard.allowed_blanks()} a normal run has; nothing was blanked')
+        if self.block_error:
+            result.status = 'failed'
+            result.reason = result.reason or f'blocked: {self.block_error}'
+            errors.append(f'BLOCKED: {self.block_error}')
         if dry_run:
             result.blanked = len(guard.blank_candidates) if result.status == 'success' else 0
             return result
         job.products_found, job.prices_updated = result.rows, result.updated
-        status = finish_run(job, guard, errors, self.label)
-        result.status = status
-        result.blanked = len(guard.blank_candidates) if status == 'success' else 0
+        finish_status = finish_run(job, guard, errors, self.label)
+        result.blanked = len(guard.blank_candidates) if finish_status == 'success' else 0
+        # A block always ends the job as failed, even though the pages read before it were saved.
+        result.status = 'failed' if self.block_error else finish_status
+        if result.status != finish_status:
+            job.status = result.status
+            job.save(update_fields=['status'])
         return result
