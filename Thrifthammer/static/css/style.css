@@ -1754,6 +1754,11 @@ input, select, textarea { font-family: 'Inter', sans-serif; font-size: 0.875rem;
 }
 .product-image-placeholder { font-size: 4rem; color: var(--text-muted); text-align: center; }
 .product-image-col { display: flex; flex-direction: column; align-items: center; }
+/* Instruction Manual button under the picture, as wide as the picture card at each screen size. */
+.product-image-col .product-manual { width: 100%; margin-top: var(--sp-4); }
+@media (max-width: 768px) { .product-image-col .product-manual { max-width: 320px; margin: 0 0 var(--sp-4); } }
+@media (max-width: 640px) { .product-image-col .product-manual { max-width: 260px; } }
+@media (max-width: 380px) { .product-image-col .product-manual { max-width: 220px; } }
 
 .product-info-header { margin-bottom: var(--sp-6); }
 .product-info-header h1 {

@@ -104,6 +104,9 @@ class ProductAdmin(admin.ModelAdmin):
         ('Pricing', {
             'fields': ('msrp', 'cheapest_current_price'),
         }),
+        ('Instruction manual (link only)', {
+            'fields': ('manual_url', 'manual_source', 'manual_checked_at', 'manual_fail_count'),
+        }),
         ('Timestamps', {
             'fields': ('created_at', 'updated_at'),
             'classes': ('collapse',),

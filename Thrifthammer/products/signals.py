@@ -33,12 +33,16 @@ def bust_product_caches(sender, instance, **kwargs):
     Invalidate all caches affected by a Product field change.
 
     Clears:
-      - product_detail|{slug}     — detail page cache (30 min TTL)
+      - product_detail|{slug}|us and |uk — detail page cache per region (30 min TTL)
       - product_list_generation   — shared counter that invalidates all list
                                     page cache variants simultaneously
     """
     if instance.slug:
+        # The page caches one entry per region (see product_detail in views.py), so the
+        # bare key never existed; clear the real US and UK keys as prices/signals.py does.
         cache.delete(f'product_detail|{instance.slug}')
+        cache.delete(f'product_detail|{instance.slug}|us')
+        cache.delete(f'product_detail|{instance.slug}|uk')
     # Bust all list-page caches by incrementing the shared generation counter.
     # timeout=None keeps the counter alive indefinitely; without it the key can
     # expire and reset to 0, allowing the list view to hit orphaned gen=0 entries.

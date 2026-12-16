@@ -17,6 +17,19 @@ from django.utils.text import slugify
 # products with no prices to skip the cache and re-query on every request.
 _CACHE_MISS = object()
 
+# A manual link is hidden from the product page once the link checker has
+# found it broken on this many runs in a row (a working check resets the count).
+MANUAL_FAIL_LIMIT = 2
+
+# Where a manual link came from. Stored so a review can tell an official Games
+# Workshop PDF from a fan library or a forum thread.
+MANUAL_SOURCE_CHOICES = [
+    ('official', 'Games Workshop (official PDF)'),
+    ('buildinstructions', 'Build Instructions (fan library)'),
+    ('aggregator', 'Manual aggregator site'),
+    ('community', 'Community thread or archive'),
+]
+
 
 class Category(models.Model):
     """
@@ -245,6 +258,29 @@ class Product(models.Model):
     description = models.TextField(blank=True)
     gw_url = models.URLField(blank=True, help_text='Official GW product page')
     image_url = models.URLField(blank=True)
+    manual_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text=(
+            'Link to an instruction manual hosted elsewhere. Link only: never copy or '
+            're-host the file. The Instruction Manual button on the product page shows '
+            'only while this is filled in and the link checker has not found it broken.'
+        ),
+    )
+    manual_source = models.CharField(
+        max_length=20, blank=True, default='', choices=MANUAL_SOURCE_CHOICES,
+        help_text='Where the manual link came from.',
+    )
+    manual_checked_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text='When the check_manual_links command last got a definite answer for this link.',
+    )
+    manual_fail_count = models.PositiveSmallIntegerField(
+        default=0,
+        help_text=(
+            'Broken-link checks in a row. At 2 the button is hidden; a working check resets it to 0. '
+            'Set it back to 0 by hand to show the button again.'
+        ),
+    )
     msrp = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True,
         help_text='Games Workshop recommended retail price',
@@ -427,6 +463,11 @@ class Product(models.Model):
         super().save(*args, **kwargs)
         # Bust any cached price data for this product
         cache.delete(f'cheapest_price_{self.pk}')
+
+    @property
+    def show_manual_button(self):
+        """True when the page should offer the Instruction Manual button."""
+        return bool(self.manual_url) and self.manual_fail_count < MANUAL_FAIL_LIMIT
 
     @property
     def best_price(self):
