@@ -5,10 +5,19 @@ Wayland's storefront is a Next.js shop. Its category pages put only the first 20
 the page itself; the rest load through the shop's own script API, which this scraper never
 calls. Each product's own page, on the other hand, carries its price and stock in the page
 (schema.org JSON-LD plus the server-side page data), and product pages are allowed by the
-shop's robots.txt. So one run opens our Wayland product pages one at a time, 10-14 s apart,
-and refreshes prices.CurrentPrice rows for the "wayland-games" retailer. robots.txt is read
-and obeyed by gundam_feed.GundamFeedScraper (checked 2026-12-11: only /catalog/, /search,
-/checkout/, /customer/ and sorting parameters are disallowed, with no Crawl-delay for us).
+shop's robots.txt. So one run opens a small batch of our Wayland product pages one at a time,
+15-25 s apart, and refreshes prices.CurrentPrice rows for the "wayland-games" retailer.
+robots.txt is read and obeyed by gundam_feed.GundamFeedScraper (checked 2026-12-11: only
+/catalog/, /search, /checkout/, /customer/ and sorting parameters are disallowed, with no
+Crawl-delay for us).
+
+Wayland's pages sit behind PerimeterX bot scoring. A first local run of about 190 pages at
+10-14 s apart was answered with HTTP 403 on page 146, and the block then covered the whole
+address (even a normal browser got a "press and hold" check). So the scraper is gentle on
+purpose: small batches per run (the command defaults to 60 pages), a slower and more varied
+gap, the stalest rows first, and on a 403/429 it stops at once, keeps and saves the pages it
+had already read, and marks the run failed ("BLOCKED"). The command then waits an hour before
+it tries again. It never tries to get around the block.
 
 Rules on top of gundam_feed.GundamFeedScraper (robots.txt, pacing, 403/429 stop, run guard,
 links never written):
@@ -32,7 +41,8 @@ links never written):
 
 Usage (through update_wayland_prices):
     python manage.py update_wayland_prices --dry-run --limit 20   # read 20 pages, change nothing
-    python manage.py update_wayland_prices                        # every row, 10-14 s per page
+    python manage.py update_wayland_prices                        # the 60 stalest pages, 15-25 s apart
+    python manage.py update_wayland_prices --limit 0              # every row (many hours)
 """
 
 import json
@@ -52,6 +62,7 @@ logger = logging.getLogger(__name__)
 BASE_URL = 'https://www.waylandgames.co.uk'
 HOSTS = {'waylandgames.co.uk', 'www.waylandgames.co.uk'}
 PRICE_RATIO = (Decimal('0.4'), Decimal('1.5'))   # believable price / our msrp_gbp
+PAGE_DELAY = (15.0, 25.0)                        # seconds between two pages (slower than the Gundam feeds)
 MAX_FAILURES_IN_A_ROW = 8                        # unreadable pages in a row before the chunk stops
 HTML_HEADERS = {'Accept': 'text/html'}
 IN_STOCK, OUT_OF_STOCK = 'IN_STOCK', 'OUT_OF_STOCK'
@@ -70,6 +81,7 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
     def __init__(self, limit=None, skip=()):
         """``limit``: most product pages to open (None = all); ``skip``: handles already done this command run."""
         super().__init__()
+        self.delay_range = PAGE_DELAY
         self.limit = limit
         self.skip = set(skip)
         self.due_handles = []
@@ -126,7 +138,7 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
                     failures = 0
                     continue
                 if exc.blocked:
-                    raise
+                    return self._stop_blocked(exc, items)
                 failures += 1
                 self.notes.append(f'[lookup-skipped] {handle}: {exc}')
                 if failures >= MAX_FAILURES_IN_A_ROW:
@@ -141,6 +153,20 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
                 logger.info('[wayland-games] %d of %d pages read', number, len(self.due_handles))
         if not items:
             raise FeedReadError('no product page could be read; the store may have changed its pages')
+        return items
+
+    def _stop_blocked(self, exc, items):
+        """
+        The shop answered 403/429: stop asking, but keep the pages already read.
+
+        With nothing read yet the error is raised (the run changes nothing). Otherwise
+        ``block_error`` marks the run as blocked and the pages read so far are returned,
+        so they are saved and only the unread pages wait for a later run.
+        """
+        self.block_error = f'{exc}; {len(items)} pages read before it were kept' if items else str(exc)
+        if not items:
+            raise exc
+        self.notes.append(f'[blocked] {exc}; stopped after {len(items)} pages, the rest wait for the next run')
         return items
 
     def check_missing(self, missing):

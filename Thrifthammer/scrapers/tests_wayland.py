@@ -20,7 +20,8 @@ from prices.models import CurrentPrice
 from products.models import Category, Product, Retailer
 from scrapers.models import ScrapeJob
 from scrapers.retailers import gundam_feed
-from scrapers.retailers.wayland_games import WaylandGamesScraper
+from scrapers.management.commands import update_wayland_prices as command_module
+from scrapers.retailers.wayland_games import PAGE_DELAY, WaylandGamesScraper
 
 BASE = 'https://www.waylandgames.co.uk'
 H = {name: f'kit-{name}-9900000000{n}' for n, name in enumerate(
@@ -222,7 +223,51 @@ class RunTests(TestCase):
         self.assertEqual(result.status, 'failed')
         for name in self.rows:
             self.assertEqual(self.fresh(name).price, before[name], name)
-        self.assertEqual(ScrapeJob.objects.get().status, 'failed')
+        job = ScrapeJob.objects.get()
+        self.assertEqual(job.status, 'failed')
+        self.assertIn('BLOCKED', job.errors)
+
+    def blocking_store(self, blocked_handle):
+        """The fake store, except that one page is answered with HTTP 403."""
+        def answer(url):
+            return (403, b'', None) if url.endswith(blocked_handle) else self.store(url)
+        return answer
+
+    def test_block_part_way_keeps_the_pages_already_read(self):
+        """A 403 on the 4th page saves the first three, leaves the rest alone and fails the job as BLOCKED."""
+        scraper = wire(WaylandGamesScraper(), self.blocking_store(H['soon']))
+        result = scraper.run()
+        self.assertEqual(result.status, 'failed')
+        self.assertEqual(len(scraper.calls), 4)                       # up, out, back, then the 403: no more asking
+        self.assertEqual(self.fresh('up').price, Decimal('22.50'))    # read before the block: saved
+        self.assertFalse(self.fresh('out').in_stock)
+        self.assertTrue(self.fresh('back').in_stock)
+        for name in ('soon', 'gone', 'odd', 'unclear', 'other'):
+            row = self.fresh(name)                                    # after the block: untouched
+            self.assertEqual((row.price, row.in_stock, row.not_available), (Decimal('20.00'), True, False), name)
+        filled = self.fresh('filled')
+        self.assertEqual((filled.price, filled.in_stock, filled.not_available), (None, False, True))
+        job = ScrapeJob.objects.get()
+        self.assertEqual((job.status, job.prices_updated), ('failed', 3))
+        self.assertIn('BLOCKED', job.errors)
+        self.assertIn('3 pages read before it were kept', job.errors)
+        self.assertEqual(self.fresh('gone').in_stock, True)           # a page not read is never treated as gone
+
+    def test_block_part_way_in_a_dry_run_writes_nothing(self):
+        """A dry run that meets a block reports failed, saves no row and no job."""
+        result = wire(WaylandGamesScraper(), self.blocking_store(H['soon'])).run(dry_run=True)
+        self.assertEqual(result.status, 'failed')
+        self.assertIn('blocked', result.reason)
+        self.assertEqual(self.fresh('up').price, Decimal('20.00'))
+        self.assertEqual(ScrapeJob.objects.count(), 0)
+
+    def test_pages_are_spaced_wider_than_the_gundam_feeds(self):
+        """Wayland waits 15-25 s between pages (the Gundam feeds use 10-14 s)."""
+        scraper = WaylandGamesScraper()
+        self.assertEqual(scraper.delay_range, PAGE_DELAY)
+        self.assertGreaterEqual(PAGE_DELAY[0], 15)
+        self.assertGreater(PAGE_DELAY[1], PAGE_DELAY[0])
+        self.assertGreater(PAGE_DELAY[0], gundam_feed.DELAY_RANGE[1])
 
     def test_robots_disallow_stops_the_run(self):
         """A path robots.txt forbids is never requested."""
@@ -303,3 +348,71 @@ class CommandTests(TestCase):
         """A blocked store makes the command raise, so the scheduled run shows as failed."""
         _, error = self.run_command(lambda url: (403, b'', None))
         self.assertIsNotNone(error)
+
+    def prices(self):
+        """The three row prices, in order."""
+        return [CurrentPrice.objects.get(id=r.id).price for r in self.rows]
+
+    def blocked_job(self, minutes_ago, errors='BLOCKED: https://www.waylandgames.co.uk/x answered HTTP 403 (blocked)',
+                    status='failed'):
+        """A finished Wayland ScrapeJob that ended ``minutes_ago`` minutes ago."""
+        finished = timezone.now() - timedelta(minutes=minutes_ago)
+        return ScrapeJob.objects.create(retailer=self.rows[0].retailer, status=status, errors=errors,
+                                        started_at=finished - timedelta(minutes=5), finished_at=finished)
+
+    def test_default_run_is_small(self):
+        """Without --limit a run opens DEFAULT_LIMIT pages (here 2 of 3); --limit 0 means every page."""
+        self.assertEqual(command_module.DEFAULT_LIMIT, 60)
+        with mock.patch.object(command_module, 'DEFAULT_LIMIT', 2):
+            _, error = self.run_command(self.answer)
+        self.assertIsNone(error)
+        self.assertEqual(sum(price == Decimal('22.00') for price in self.prices()), 2)
+        _, error = self.run_command(self.answer, '--limit', '0')
+        self.assertIsNone(error)
+        self.assertEqual(self.prices(), [Decimal('22.00')] * 3)
+
+    def test_block_part_way_exits_with_an_error_but_keeps_the_pages(self):
+        """A 403 on the 3rd page fails the command, yet the first two pages stay refreshed."""
+        def answer(url):
+            return (403, b'', None) if url.endswith(H['back']) else self.answer(url)
+        _, error = self.run_command(answer)
+        self.assertIsNotNone(error)
+        self.assertEqual(self.prices(), [Decimal('22.00'), Decimal('22.00'), Decimal('20.00')])
+        self.assertIn('BLOCKED', ScrapeJob.objects.get().errors)
+
+    def test_cooldown_skips_the_run_for_an_hour_after_a_block(self):
+        """Ten minutes after a blocked run nothing is requested, nothing is written and the exit is clean."""
+        self.blocked_job(minutes_ago=10)
+        calls = []
+
+        def answer(url):
+            calls.append(url)
+            return self.answer(url)
+        text, error = self.run_command(answer)
+        self.assertIsNone(error)
+        self.assertEqual(calls, [])
+        self.assertIn('skipping this run', text)
+        self.assertEqual(self.prices(), [Decimal('20.00')] * 3)
+        self.assertEqual(ScrapeJob.objects.count(), 1)
+
+    def test_dry_run_also_waits_out_the_cooldown(self):
+        """A dry run asks the shop for pages too, so it waits as well."""
+        self.blocked_job(minutes_ago=5)
+        calls = []
+        self.run_command(lambda url: calls.append(url) or self.answer(url), '--dry-run')
+        self.assertEqual(calls, [])
+
+    def test_run_restarts_after_the_hour(self):
+        """An hour and a minute after a block the run goes ahead normally."""
+        self.blocked_job(minutes_ago=61)
+        _, error = self.run_command(self.answer)
+        self.assertIsNone(error)
+        self.assertEqual(self.prices(), [Decimal('22.00')] * 3)
+
+    def test_only_a_block_causes_a_cooldown(self):
+        """A failed run for another reason, or a successful one, does not hold the next run back."""
+        self.blocked_job(minutes_ago=5, errors='ABORTED: the catalogue matched only 1 of our 3 handles')
+        self.blocked_job(minutes_ago=4, errors='', status='success')
+        _, error = self.run_command(self.answer)
+        self.assertIsNone(error)
+        self.assertEqual(self.prices(), [Decimal('22.00')] * 3)
