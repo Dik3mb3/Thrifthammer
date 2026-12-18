@@ -17,7 +17,10 @@ Usage:
     python manage.py check_manual_links --faction space-marines
     python manage.py check_manual_links --limit 50 --gap 8
 
-Not added to the Procfile: run it by hand, or schedule it only after the user agrees.
+Not added to the Procfile. The user (2026-12-18) wants every link checked once a
+month, on the 15th, in one run: that is a Railway cron service (schedule
+"0 2 15 * *", start command "python manage.py check_manual_links"). With a
+monthly run a link has to fail on two months in a row before its button hides.
 """
 
 from datetime import timedelta
