@@ -84,6 +84,20 @@ class ParseTests(SimpleTestCase):
         self.assertIsNone(key('https://other.example/kit'))
         self.assertIsNone(key(''))
 
+    def test_older_products_under_manufacturer_a_z_are_read(self):
+        """A product page with no code in its address is read, and checked against its own address."""
+        key = self.scraper.key_from_url
+        handle = 'manufacturer-a-z/games-workshop/legions-imperialis-civitas-imperialis-ruins'
+        self.assertEqual(key(f'{BASE}/{handle}'), handle)
+        self.assertIsNone(key(f'{BASE}/manufacturer-a-z/games-workshop'))
+        self.assertIsNone(key(f'{BASE}/manufacturer-a-z/games-workshop/a/b'))
+        self.assertIsNone(key(f'{BASE}/other-area/games-workshop/kit'))
+        page = product_page(handle, final=40.8, regular=51, sku='99122699001')[1].decode()
+        item = self.scraper._parse_product_page(handle, page)
+        self.assertEqual((item.price, item.in_stock), (Decimal('40.80'), True))
+        wrong = product_page(handle, final=40.8, regular=51, sku='99122699001', url='/something-else')[1].decode()
+        self.assertIsNone(self.scraper._parse_product_page(handle, wrong))
+
     def test_in_stock_out_of_stock_and_coming_soon(self):
         """Units left means in stock; sold out keeps its price; in stock with no units is coming soon (not in stock)."""
         item = self.parse(final=24)
@@ -261,13 +275,12 @@ class RunTests(TestCase):
         self.assertEqual(self.fresh('up').price, Decimal('20.00'))
         self.assertEqual(ScrapeJob.objects.count(), 0)
 
-    def test_pages_are_spaced_wider_than_the_gundam_feeds(self):
-        """Wayland waits 15-25 s between pages (the Gundam feeds use 10-14 s)."""
+    def test_a_full_run_fits_in_under_three_hours(self):
+        """Pages are opened 1-2 s apart: with a 2.5 s answer, all 2,452 distinct Wayland pages take under 3 hours."""
         scraper = WaylandGamesScraper()
         self.assertEqual(scraper.delay_range, PAGE_DELAY)
-        self.assertGreaterEqual(PAGE_DELAY[0], 15)
-        self.assertGreater(PAGE_DELAY[1], PAGE_DELAY[0])
-        self.assertGreater(PAGE_DELAY[0], gundam_feed.DELAY_RANGE[1])
+        seconds_per_page = sum(PAGE_DELAY) / 2 + 2.5
+        self.assertLess(2452 * seconds_per_page, 3 * 3600)
 
     def test_robots_disallow_stops_the_run(self):
         """A path robots.txt forbids is never requested."""
@@ -360,14 +373,10 @@ class CommandTests(TestCase):
         return ScrapeJob.objects.create(retailer=self.rows[0].retailer, status=status, errors=errors,
                                         started_at=finished - timedelta(minutes=5), finished_at=finished)
 
-    def test_default_run_is_small(self):
-        """Without --limit a run opens DEFAULT_LIMIT pages (here 2 of 3); --limit 0 means every page."""
-        self.assertEqual(command_module.DEFAULT_LIMIT, 60)
-        with mock.patch.object(command_module, 'DEFAULT_LIMIT', 2):
-            _, error = self.run_command(self.answer)
-        self.assertIsNone(error)
-        self.assertEqual(sum(price == Decimal('22.00') for price in self.prices()), 2)
-        _, error = self.run_command(self.answer, '--limit', '0')
+    def test_default_run_reads_every_page(self):
+        """Without --limit a run refreshes every row in one go (DEFAULT_LIMIT 0 = every page)."""
+        self.assertEqual(command_module.DEFAULT_LIMIT, 0)
+        _, error = self.run_command(self.answer)
         self.assertIsNone(error)
         self.assertEqual(self.prices(), [Decimal('22.00')] * 3)
 

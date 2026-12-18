@@ -5,19 +5,21 @@ Wayland's storefront is a Next.js shop. Its category pages put only the first 20
 the page itself; the rest load through the shop's own script API, which this scraper never
 calls. Each product's own page, on the other hand, carries its price and stock in the page
 (schema.org JSON-LD plus the server-side page data), and product pages are allowed by the
-shop's robots.txt. So one run opens a small batch of our Wayland product pages one at a time,
-15-25 s apart, and refreshes prices.CurrentPrice rows for the "wayland-games" retailer.
+shop's robots.txt. So one run opens every one of our Wayland product pages (about 2,450) one at
+a time, 1-2 s apart (a page answers in about 2.5 s, so a full run takes about 2.7 hours and no
+price is ever weeks old), and refreshes prices.CurrentPrice rows for the "wayland-games" retailer.
 robots.txt is read and obeyed by gundam_feed.GundamFeedScraper (checked 2026-12-11: only
 /catalog/, /search, /checkout/, /customer/ and sorting parameters are disallowed, with no
 Crawl-delay for us).
 
 Wayland's pages sit behind PerimeterX bot scoring. A first local run of about 190 pages at
 10-14 s apart was answered with HTTP 403 on page 146, and the block then covered the whole
-address (even a normal browser got a "press and hold" check). So the scraper is gentle on
-purpose: small batches per run (the command defaults to 60 pages), a slower and more varied
-gap, the stalest rows first, and on a 403/429 it stops at once, keeps and saves the pages it
-had already read, and marks the run failed ("BLOCKED"). The command then waits an hour before
-it tries again. It never tries to get around the block.
+address (even a normal browser got a "press and hold" check). The owner chose on 2026-12-16 to
+read every page in one fast run anyway (1-2 s apart) so prices stay fresh, accepting that a
+block may come. So on a 403/429 the scraper stops at once, keeps and saves the pages it had
+already read, and marks the run failed ("BLOCKED"); the stalest rows go first, so the next run
+carries on with the pages not yet read, after the command's one-hour wait. It never tries to get
+around the block.
 
 Rules on top of gundam_feed.GundamFeedScraper (robots.txt, pacing, 403/429 stop, run guard,
 links never written):
@@ -41,8 +43,8 @@ links never written):
 
 Usage (through update_wayland_prices):
     python manage.py update_wayland_prices --dry-run --limit 20   # read 20 pages, change nothing
-    python manage.py update_wayland_prices                        # the 60 stalest pages, 15-25 s apart
-    python manage.py update_wayland_prices --limit 0              # every row (many hours)
+    python manage.py update_wayland_prices                        # every row, 1-2 s apart (about 2.7 hours)
+    python manage.py update_wayland_prices --limit 200            # only the 200 stalest pages
 """
 
 import json
@@ -62,14 +64,16 @@ logger = logging.getLogger(__name__)
 BASE_URL = 'https://www.waylandgames.co.uk'
 HOSTS = {'waylandgames.co.uk', 'www.waylandgames.co.uk'}
 PRICE_RATIO = (Decimal('0.4'), Decimal('1.5'))   # believable price / our msrp_gbp
-PAGE_DELAY = (15.0, 25.0)                        # seconds between two pages (slower than the Gundam feeds)
+PAGE_DELAY = (1.0, 2.0)                          # seconds between two pages (a full run fits in under 3 hours)
 MAX_FAILURES_IN_A_ROW = 8                        # unreadable pages in a row before the chunk stops
 HTML_HEADERS = {'Accept': 'text/html'}
 IN_STOCK, OUT_OF_STOCK = 'IN_STOCK', 'OUT_OF_STOCK'
 
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _JSON_LD = re.compile(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
-_CODE_AT_END = re.compile(r'-(\d{8,14})$')       # the GW code that ends every Wayland handle
+_CODE_AT_END = re.compile(r'-(\d{8,14})$')       # the GW code that ends almost every Wayland handle
+# A few older products have no code in their address and sit under manufacturer-a-z/<brand>/<name>.
+_MANUFACTURER_PATH = re.compile(r'^manufacturer-a-z/[a-z0-9-]+/[a-z0-9-]+$')
 
 
 class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
@@ -92,12 +96,20 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
     # ------------------------------------------------------------------
 
     def key_from_url(self, url):
-        """The product handle in https://www.waylandgames.co.uk/<handle> (lower case), or None."""
+        """
+        The product handle in https://www.waylandgames.co.uk/<handle> (lower case), or None.
+
+        The handle is one path segment, or manufacturer-a-z/<brand>/<name> for the few
+        older products whose address carries no code. Any other path is not a product page.
+        """
         parts = urlparse(url or '')
-        segments = [part for part in parts.path.split('/') if part]
-        if parts.netloc.lower() not in HOSTS or len(segments) != 1:
+        segments = [part.lower() for part in parts.path.split('/') if part]
+        if parts.netloc.lower() not in HOSTS or not segments:
             return None
-        return segments[0].lower()
+        handle = '/'.join(segments)
+        if len(segments) == 1 or _MANUFACTURER_PATH.match(handle):
+            return handle
+        return None
 
     def select_entries(self):
         """Our Wayland rows with a link, stalest first, limited to ``limit`` product pages (read only)."""

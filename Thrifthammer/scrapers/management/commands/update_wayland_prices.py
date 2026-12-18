@@ -3,17 +3,16 @@ Refresh price and stock for our Wayland Games rows from the shop's own product p
 
 Usage:
     python manage.py update_wayland_prices --dry-run --limit 20   # read 20 pages, write nothing
-    python manage.py update_wayland_prices                        # the 60 stalest pages, 15-25 s apart
-    python manage.py update_wayland_prices --limit 200            # the 200 stalest pages
-    python manage.py update_wayland_prices --limit 0              # every row (many hours)
+    python manage.py update_wayland_prices                        # every row, 1-2 s apart (about 2.7 hours)
+    python manage.py update_wayland_prices --limit 200            # only the 200 stalest pages
 
 Only refreshes rows that already exist (price, in stock / out of stock, blanking products the
 shop confirms are gone). It never creates rows and never writes a link.
 
-Wayland's pages are behind bot scoring, so a run is small on purpose (60 pages by default) and
-meant to run several times a day, like the eBay and Amazon refreshes: the stalest rows always go
-first, so every row is refreshed in turn. Pages are opened 15-25 s apart, in chunks; each chunk
-is saved before the next starts.
+A run refreshes every row (about 2,450 pages, 1-2 s apart, about 2.7 hours) so no price is ever
+weeks old. Wayland's pages are behind bot scoring, so a block may come part way: the stalest rows
+always go first, so the next run carries on with the pages not yet read. Pages are opened in
+chunks; each chunk is saved before the next starts.
 
 If the shop answers 403/429 the run stops at once, keeps and saves the pages it already read,
 and is marked failed (the command exits with an error, so a scheduled run shows as failed). The
@@ -31,7 +30,7 @@ from django.utils import timezone
 from scrapers.models import ScrapeJob
 from scrapers.retailers.wayland_games import PAGE_DELAY, WaylandGamesScraper
 
-DEFAULT_LIMIT = 60                       # pages per run when --limit is not given
+DEFAULT_LIMIT = 0                        # pages per run when --limit is not given (0 = every page)
 DEFAULT_CHUNK = 150
 BLOCK_COOLDOWN = timedelta(hours=1)      # after a blocked run, wait this long before asking again
 RETAILER_SLUG = 'wayland-games'
