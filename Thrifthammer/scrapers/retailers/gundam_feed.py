@@ -192,6 +192,7 @@ class GundamFeedScraper:
 
     retailer_slug = ''
     label = ''
+    currency_symbol = '$'  # the sign in report lines: $ for US stores, a UK store's class sets '£'
 
     def __init__(self):
         """Set the pacing; nothing is fetched yet."""
@@ -386,8 +387,7 @@ class GundamFeedScraper:
             by_key.setdefault(key, []).append(entry)
         return by_key
 
-    @staticmethod
-    def _describe_lookup(key, rows, item):
+    def _describe_lookup(self, key, rows, item):
         """One line for a row the catalogue lacked: what its own page said."""
         names = ' / '.join(f'row {row.id} {row.product.name}' for row in rows)
         if item is GONE:
@@ -395,7 +395,8 @@ class GundamFeedScraper:
         elif item is None:
             outcome = 'not checked or unclear, left unchanged'
         else:
-            outcome = f'found on its own page: ${item.price}, {"in stock" if item.in_stock else "out of stock"}'
+            outcome = (f'found on its own page: {self.currency_symbol}{item.price}, '
+                       f'{"in stock" if item.in_stock else "out of stock"}')
         return f'{names} [{key}]: {outcome}'
 
     def _plan_and_apply(self, by_key, catalogue, extra, guard, result, dry_run):
@@ -437,8 +438,7 @@ class GundamFeedScraper:
         entry.not_available = False
         entry.save(update_fields=['price', 'in_stock', 'not_available', 'last_seen'])
 
-    @staticmethod
-    def _count_change(entry, new_price, new_stock, result):
+    def _count_change(self, entry, new_price, new_stock, result):
         """Tally one changed row (direction of the price move, stock flips) and keep a few samples."""
         result.updated += 1
         if entry.price is not None and new_price > entry.price:
@@ -450,8 +450,9 @@ class GundamFeedScraper:
         elif not entry.in_stock and new_stock:
             result.came_back += 1
         if len(result.samples) < 15:
+            sign = self.currency_symbol
             result.samples.append(
-                f'{entry.product.name[:60]}: ${entry.price} -> ${new_price}, '
+                f'{entry.product.name[:60]}: {sign}{entry.price} -> {sign}{new_price}, '
                 f'{"in" if entry.in_stock else "out"} -> {"in" if new_stock else "out"}')
 
     def _finish(self, result, guard, errors, job, dry_run):

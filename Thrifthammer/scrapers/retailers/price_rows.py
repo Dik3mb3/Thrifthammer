@@ -15,7 +15,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from prices.models import CurrentPrice
-from scrapers.retailers.gundam_feed import GONE, FeedReadError, GundamFeedScraper
+from scrapers.retailers.gundam_feed import GONE, FeedReadError
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ class GbpPriceVetMixin(PriceRowsMixin):
     change samples are written in pounds (Wayland, Zatu and Gaming Frome share these rules).
     """
 
+    currency_symbol = '£'                            # UK stores: pounds in every report line
     price_ratio = (Decimal('0.4'), Decimal('1.5'))  # believable new price / our msrp_gbp
     change_ratio = (Decimal('0.25'), Decimal('4'))  # believable new price / stored price (no msrp_gbp)
 
@@ -73,14 +74,6 @@ class GbpPriceVetMixin(PriceRowsMixin):
         self.notes.append(f'[odd-price] row {entry.id} {entry.product.name[:50]}: £{item.price} '
                           f'against {against}; row left unchanged')
         return None
-
-    @staticmethod
-    def _count_change(entry, new_price, new_stock, result):
-        """The base tally, with pounds in the sample lines."""
-        before = len(result.samples)
-        GundamFeedScraper._count_change(entry, new_price, new_stock, result)
-        if len(result.samples) > before:
-            result.samples[-1] = result.samples[-1].replace('$', '£')
 
 
 class OnePagePerProductMixin(GbpPriceVetMixin):

@@ -81,6 +81,7 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
 
     retailer_slug = 'wayland-games'
     label = 'wayland-games'
+    currency_symbol = '£'  # UK store: pounds in every report line
 
     def __init__(self, limit=None, skip=()):
         """``limit``: most product pages to open (None = all); ``skip``: handles already done this command run."""
@@ -271,11 +272,3 @@ class WaylandGamesScraper(PriceRowsMixin, GundamFeedScraper):
                               f'against GW UK £{msrp}; row left unchanged')
             return None
         return item
-
-    @staticmethod
-    def _count_change(entry, new_price, new_stock, result):
-        """The base tally, with pounds in the sample lines."""
-        before = len(result.samples)
-        GundamFeedScraper._count_change(entry, new_price, new_stock, result)
-        if len(result.samples) > before:
-            result.samples[-1] = result.samples[-1].replace('$', '£')

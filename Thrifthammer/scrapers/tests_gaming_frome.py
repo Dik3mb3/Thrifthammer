@@ -236,6 +236,9 @@ class RunTests(TestCase):
         self.assertFalse(self.fresh('back').in_stock)
         self.assertEqual(ScrapeJob.objects.count(), 0)
         self.assertTrue(all('£' in line for line in result.samples))
+        found = [line for line in result.lookups if 'found on its own page' in line]
+        self.assertTrue(found)
+        self.assertTrue(all('£' in line and '$' not in line for line in found))
 
     def test_blocked_shop_changes_nothing(self):
         """HTTP 403 on the first page stops the run and fails the job without touching any row."""
@@ -367,3 +370,30 @@ class CommandTests(TestCase):
         """--pages 1 reads one page and exits with an error (it was not a full run)."""
         _, error = self.run_command(self.answer, '--dry-run', '--pages', '1')
         self.assertIsNotNone(error)
+
+
+class ReportCurrencySignTests(SimpleTestCase):
+    """Report lines use $ for US stores and £ for UK stores."""
+
+    def test_lookup_line_uses_the_stores_own_sign(self):
+        """The base scraper (US) prints $; a UK scraper prints £ and never a dollar sign."""
+        item = gundam_feed.FeedItem(price=Decimal('12.50'), in_stock=True)
+        us_line = gundam_feed.GundamFeedScraper()._describe_lookup('kit', [], item)
+        uk_line = GamingFromeScraper()._describe_lookup('kit', [], item)
+        self.assertIn('$12.50', us_line)
+        self.assertIn('£12.50', uk_line)
+        self.assertNotIn('$', uk_line)
+
+    def test_change_samples_use_the_stores_own_sign(self):
+        """A UK scraper's change sample shows pounds on both sides of the arrow."""
+        class Row:
+            """A stand-in CurrentPrice row."""
+            price, in_stock = Decimal('20.00'), True
+            product = mock.Mock(name='product')
+        Row.product.name = 'Kit'
+        result = gundam_feed.RunResult()
+        GamingFromeScraper()._count_change(Row, Decimal('18.00'), True, result)
+        self.assertEqual(result.samples, ['Kit: £20.00 -> £18.00, in -> in'])
+        result = gundam_feed.RunResult()
+        gundam_feed.GundamFeedScraper()._count_change(Row, Decimal('18.00'), True, result)
+        self.assertEqual(result.samples, ['Kit: $20.00 -> $18.00, in -> in'])
