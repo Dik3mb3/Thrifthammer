@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load price_filters %}
+{% load price_filters static %}
 
 {% block title %}{{ page_title }}{% endblock %}
 
@@ -413,6 +413,9 @@
     </div>
   </div>{# end product-layout #}
 
+  {# ── Price history chart (hidden when there is too little history) ────────── #}
+  {% include 'products/_price_history_chart.html' %}
+
   {# ── In-game datasheet (collapsible) ─────────────────────────────────────── #}
   {# Content is in the DOM so Google indexes it even when collapsed.            #}
   {% if unit_types %}
@@ -556,6 +559,7 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if price_chart %}<script src="{% static 'js/price-chart.js' %}" defer></script>{% endif %}
 {% if user.is_authenticated %}
 <script>
 (function () {

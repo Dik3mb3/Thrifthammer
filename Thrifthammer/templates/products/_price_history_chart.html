@@ -1,0 +1,61 @@
+{# Price history chart. Context: price_chart (prices/chart.py build_price_chart), product, region. #}
+{# The words and numbers below are plain HTML so they work without JavaScript; static/js/price-chart.js draws the chart. #}
+{% if price_chart %}
+{% with now=price_chart.now symbol=price_chart.symbol %}
+<section class="ph-chart" data-ph-chart aria-labelledby="ph-chart-title"
+         data-summary="Price history of {{ product.name }} since {{ price_chart.tracked_since|date:'j F Y' }}.{% if now %} Best price today {{ symbol }}{{ now.best|floatformat:2 }} at {{ now.retailer }}.{% endif %}">
+  <noscript><style>.ph-ranges,.ph-legend,.ph-plot,.ph-table{display:none}</style></noscript>
+  <div class="ph-head">
+    <h3 id="ph-chart-title" class="ph-title">Price History</h3>
+    <div class="ph-ranges" data-ph-ranges role="group" aria-label="Chart range"></div>
+  </div>
+  <p class="ph-verdict">{{ price_chart.verdict }}</p>
+
+  <div class="ph-legend" data-ph-legend role="group" aria-label="Chart lines"></div>
+  <div class="ph-plot" data-ph-plot tabindex="0" aria-label="Price chart. Use the left and right arrow keys to read each day."></div>
+  <p class="ph-caption">
+    Daily prices at {% if region == 'uk' %}UK{% else %}US{% endif %} retailers since {{ price_chart.tracked_since|date:'j M Y' }}.
+    Typical Price is the median of the retailers in stock.
+    {% if now and now.average is None %}Average Price needs two retailers in stock besides Games Workshop.{% else %}Average Price leaves out Games Workshop's own price.{% endif %}
+  </p>
+
+  {% if now %}
+  <ul class="ph-boxes" aria-label="Prices now">
+    <li class="ph-box">
+      <span class="ph-box-label">Best Price</span>
+      <span class="ph-box-value">{{ symbol }}{{ now.best|floatformat:2 }}</span>
+    </li>
+    <li class="ph-box">
+      <span class="ph-box-label">Typical Price</span>
+      <span class="ph-box-value">{{ symbol }}{{ now.typical|floatformat:2 }}</span>
+    </li>
+    <li class="ph-box">
+      <span class="ph-box-label">Average Price</span>
+      {% if now.average is not None %}
+      <span class="ph-box-value">{{ symbol }}{{ now.average|floatformat:2 }}</span>
+      {% else %}
+      <span class="ph-box-value ph-box-none">Not shown</span>
+      {% endif %}
+    </li>
+  </ul>
+  {% endif %}
+  {% if price_chart.lows %}
+  <ul class="ph-boxes ph-cols-{{ price_chart.lows|length }}" aria-label="Lowest prices">
+    {% for low in price_chart.lows %}
+    <li class="ph-box{% if low.is_now %} ph-box-now{% endif %}" title="{{ low.retailer }} {% if low.held %}since{% else %}reached{% endif %} {{ low.since|date:'j M Y' }}">
+      <span class="ph-box-label">{{ low.title }}</span>
+      <span class="ph-box-value">{{ symbol }}{{ low.price|floatformat:2 }}</span>
+      <span class="sr-only">{{ low.retailer }} {% if low.held %}since{% else %}reached{% endif %} {{ low.since|date:'j M Y' }}{% if low.is_now %}. Today's best price{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <details class="ph-table">
+    <summary>View as a table</summary>
+    <div data-ph-table></div>
+  </details>
+  <script type="application/json" id="ph-chart-data">{{ price_chart.json|safe }}</script>
+</section>
+{% endwith %}
+{% endif %}

@@ -37,6 +37,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from accounts.models import WatchlistItem
 from calculators.models import UnitType
+from prices.chart import get_price_chart
 from prices.models import BookFormatPrice, CurrentPrice
 
 from .forms import IssueReportForm
@@ -1100,9 +1101,16 @@ def product_detail(request, slug):
         ).exists()
     )
 
+    # The price history chart has its own one-hour cache (prices/chart.py), so the
+    # 30-minute page cache above is neither widened nor touched by it.
+    price_chart = get_price_chart(
+        cached_ctx['product'], region, cached_ctx['current_prices'], cached_ctx['gw_ref_price'],
+    )
+
     return render(request, 'products/product_detail.html', {
         **cached_ctx,
         'on_watchlist': on_watchlist,
+        'price_chart': price_chart,
     })
 
 
