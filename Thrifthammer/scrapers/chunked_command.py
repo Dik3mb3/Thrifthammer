@@ -50,7 +50,7 @@ class ChunkedPriceCommand(BaseCommand):
         if waiting:
             self.stdout.write(f'{self.retailer_slug}: {waiting}')
             return
-        done, chunks = set(), 0
+        done, chunks, failed = set(), 0, 0
         while remaining is None or remaining > 0:
             size = chunk if remaining is None else min(chunk, remaining)
             scraper = self.scraper_class(limit=size, skip=done)
@@ -67,10 +67,18 @@ class ChunkedPriceCommand(BaseCommand):
                 raise CommandError(f'{self.retailer_slug} crashed: {exc}')
             self._report(result, scraper, dry_run)
             if result.status != 'success':
-                raise CommandError(f'Did not complete cleanly: {self.retailer_slug}')
+                failed += 1
+                if self.stops_after_failure(scraper):
+                    raise CommandError(f'Did not complete cleanly: {self.retailer_slug}')
             done |= scraper.handles_read | set(scraper.due_handles)
             remaining = None if remaining is None else remaining - len(scraper.due_handles)
         self.stdout.write(f'{self.retailer_slug}: finished, {chunks} chunk(s), {len(done)} pages.')
+        if failed:
+            raise CommandError(f'{failed} chunk(s) did not complete cleanly: {self.retailer_slug}')
+
+    def stops_after_failure(self, scraper):
+        """Whether a chunk that failed ends the whole run (default: yes)."""
+        return True
 
     def _cooldown_message(self):
         """A message when the latest run was blocked less than ``block_cooldown`` ago (skip this run), else ''."""
