@@ -132,6 +132,7 @@
           {% endif %}
         </div>
         <div class="best-price-retailer">at {{ best.retailer.name }}
+          {% if best.retailer.shipping_note %}<span class="best-price-note">{{ best.retailer.shipping_note }}</span>{% endif %}
           {% if best.in_stock %}
           <span class="badge badge-green" style="margin-left:var(--sp-2);">In Stock</span>
           {% else %}
@@ -271,6 +272,7 @@
                 {% if forloop.first and bfp.in_stock %}
                 <span class="badge badge-green" style="margin-left:4px;">Best</span>
                 {% endif %}
+                {% if bfp.retailer.shipping_note %}<span class="price-note">{{ bfp.retailer.shipping_note }}</span>{% endif %}
                 {% endif %}
               </td>
               <td>
@@ -357,6 +359,7 @@
               {% if forloop.first and cp.in_stock %}
               <span class="badge badge-green" style="margin-left:4px;">Best</span>
               {% endif %}
+              {% if cp.retailer.shipping_note %}<span class="price-note">{{ cp.retailer.shipping_note }}</span>{% endif %}
               {% endif %}
             </td>
             <td>

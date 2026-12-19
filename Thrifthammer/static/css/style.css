@@ -1256,6 +1256,8 @@ input, select, textarea { font-family: 'Inter', sans-serif; font-size: 0.875rem;
 .price-table tr.cheapest td { background: rgb(45 122 79 / 0.06); }
 .price-table tr.cheapest { border-left: 3px solid var(--accent-green-lt); }
 .price-table .price { font-weight: 700; color: var(--accent-green-lt); font-variant-numeric: tabular-nums; }
+/* Small note under a price, e.g. "(*excludes shipping)" for retailers that charge postage on every order. */
+.price-table .price-note { display: block; font-weight: 400; font-size: 0.72rem; color: var(--text-muted); }
 
 /* =============================================================================
    Hero Section
@@ -1813,6 +1815,8 @@ input, select, textarea { font-family: 'Inter', sans-serif; font-size: 0.875rem;
   font-weight: 700;
 }
 .best-price-retailer { font-size: 0.875rem; color: var(--text-muted); margin-bottom: var(--sp-3); }
+/* "(*excludes shipping)" after the retailer name when the best price leaves out postage. */
+.best-price-note { font-size: 0.8rem; }
 .best-price-savings {
   display: inline-flex;
   align-items: center;

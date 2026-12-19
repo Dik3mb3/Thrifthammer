@@ -21,6 +21,11 @@ _CACHE_MISS = object()
 # found it broken on this many runs in a row (a working check resets the count).
 MANUAL_FAIL_LIMIT = 2
 
+# Retailers that charge postage on every order (no free-shipping threshold), so the
+# price they list is not what the buyer pays in total. Their price rows carry SHIPPING_NOTE.
+SHIPPING_EXTRA_RETAILER_SLUGS = frozenset({'gaming-frome'})
+SHIPPING_NOTE = '(*excludes shipping)'
+
 # Where a manual link came from. Stored so a review can tell an official Games
 # Workshop PDF from a fan library or a forum thread.
 MANUAL_SOURCE_CHOICES = [
@@ -191,6 +196,15 @@ class Retailer(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def shipping_note(self):
+        """
+        Short note to print next to this retailer's prices, or '' when none applies.
+
+        Gaming Frome has no free shipping, so its listed price leaves out postage.
+        """
+        return SHIPPING_NOTE if self.slug in SHIPPING_EXTRA_RETAILER_SLUGS else ''
 
     def save(self, *args, **kwargs):
         """Auto-generate slug from name if not set."""
