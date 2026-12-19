@@ -138,11 +138,14 @@ class FirestormWholeRunTest(TestCase):
         self._command((200, page('some-other-kit'), None))
         self.assertEqual(self.second.price, Decimal('34.00'))
 
-    def test_a_block_ends_the_run_at_once(self, *sleeps):
-        """After a 403 no further product page is requested."""
+    def test_a_block_ends_the_run_at_once_and_emails_the_owner(self, *sleeps):
+        """After a 403 no further product page is requested, and one email says it was blocked."""
         self._command((403, b'', None))
         self.assertEqual(self.second.price, Decimal('30'))
         self.assertNotIn(f'{BASE_URL}/second-kit', self.asked)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('BLOCKED', mail.outbox[0].body)
+        self.assertIn('FIRESTORM_PAGE_DELAY', mail.outbox[0].body)
 
 
 class CheckPriceRunTest(TestCase):

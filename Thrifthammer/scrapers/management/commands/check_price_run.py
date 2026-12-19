@@ -13,12 +13,11 @@ rows refreshed.
 
 from datetime import timedelta
 
-from django.conf import settings
-from django.core.mail import send_mail
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from prices.models import CurrentPrice
+from scrapers.alerts import email_price_problem
 from scrapers.models import ScrapeJob
 
 MIN_REFRESHED = 0.9
@@ -59,15 +58,5 @@ class Command(BaseCommand):
         if not problems:
             self.stdout.write(f'{slug}: the latest refresh completed.')
             return
-        body = '\n'.join(problems) + (
-            '\n\nIf it says blocked: the shop may be throttling us. Read more slowly by setting '
-            'FIRESTORM_PAGE_DELAY (seconds between pages) on the firestorm-prices Railway service.\n'
-        )
-        send_mail(
-            subject=f'ThriftHammer: {slug} price update needs attention',
-            message=body,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[settings.ISSUE_REPORT_EMAIL],
-            fail_silently=False,
-        )
+        email_price_problem(slug, problems)
         raise CommandError(f'{slug}: ' + ' '.join(problems))
