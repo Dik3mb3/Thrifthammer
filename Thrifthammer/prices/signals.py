@@ -49,6 +49,8 @@ from django.db import InterfaceError, OperationalError
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 
+from products.list_cache import bump_list_generation
+
 from .models import BookFormatPrice, CurrentPrice, PriceHistory
 
 logger = logging.getLogger(__name__)
@@ -134,12 +136,7 @@ def _bust_product_caches(product_id, slug):
     cache.delete('home_page_data_v6')
     cache.delete(f'cheapest_price_{product_id}')
     cache.delete('site_last_price_update')
-    # Bust all list-page caches by incrementing the shared generation counter.
-    # timeout=None → key never expires on its own; without this the default
-    # 5-minute TTL can cause the counter to reset to 0, allowing the list view
-    # to hit old gen=0 cache entries that are still within their 15-minute TTL.
-    cache.add('product_list_generation', 0, timeout=None)
-    cache.incr('product_list_generation')
+    bump_list_generation()
 
 
 @receiver(post_save, sender=CurrentPrice)

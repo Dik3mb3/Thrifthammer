@@ -8,12 +8,14 @@ from decimal import Decimal
 from unittest import mock
 
 from django.core import mail
+from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 from django.utils import timezone
 
 from prices.models import CurrentPrice
+from products.list_cache import GENERATION_KEY
 from products.models import Category, Product, Retailer
 from scrapers.models import ScrapeJob
 from scrapers.retailers.firestorm_games import BASE_URL, FirestormGamesScraper
@@ -146,6 +148,62 @@ class FirestormWholeRunTest(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn('BLOCKED', mail.outbox[0].body)
         self.assertIn('FIRESTORM_PAGE_DELAY', mail.outbox[0].body)
+
+
+@mock.patch('scrapers.chunked_command.time.sleep')
+@mock.patch('scrapers.retailers.gundam_feed.time.sleep')
+class FirestormCrashTest(TestCase):
+    """A crash part way through is carried on from, not the end of the run."""
+
+    def setUp(self):
+        """One row to refresh."""
+        self.row = make_row(1, 'first-kit')
+
+    def _command(self, crashes):
+        """Run the command with the first ``crashes`` chunks blowing up."""
+        real_run, seen = FirestormGamesScraper.run, []
+
+        def run(scraper, **options):
+            seen.append(1)
+            if len(seen) <= crashes:
+                ScrapeJob.objects.create(retailer=self.row.retailer, status='running', started_at=timezone.now())
+                raise ValueError('lost the cache')
+            return real_run(scraper, **options)
+
+        def http(scraper, method, url, json_body=None, headers=None):
+            return 200, ROBOTS if url.endswith('/robots.txt') else page('first-kit'), None
+
+        with mock.patch.object(FirestormGamesScraper, 'run', run), mock.patch.object(FirestormGamesScraper, 'http', http):
+            call_command('update_firestorm_prices', verbosity=0, stdout=mock.Mock(), stderr=mock.Mock())
+        self.row.refresh_from_db()
+
+    def test_one_crash_is_carried_on_from(self, *sleeps):
+        """The row is read on the next try and the crashed batch is recorded as failed."""
+        self._command(crashes=1)
+        self.assertEqual(self.row.price, Decimal('34.00'))
+        self.assertEqual(ScrapeJob.objects.filter(status='running').count(), 0)
+        self.assertEqual(mail.outbox, [])
+
+    def test_crashing_every_time_ends_the_run_and_emails_the_owner(self, *sleeps):
+        """It gives up after a few tries instead of looping."""
+        with self.assertRaises(CommandError):
+            self._command(crashes=99)
+        self.assertIn('crashed', mail.outbox[0].body)
+
+
+class ListGenerationTest(TestCase):
+    """Saving a price never fails because the page-cache counter has been thrown out."""
+
+    def test_missing_counter_is_restarted_and_then_counts_on(self):
+        """The counter comes back higher than any old number and moves on with each save."""
+        cache.delete(GENERATION_KEY)
+        with mock.patch.object(cache, 'incr', side_effect=ValueError('gone')):
+            row = make_row(1, 'first-kit')
+        first = cache.get(GENERATION_KEY)
+        self.assertGreater(first, 1_000_000)
+        row.price = 31
+        row.save()
+        self.assertGreater(cache.get(GENERATION_KEY), first)
 
 
 class CheckPriceRunTest(TestCase):

@@ -33,6 +33,7 @@ class Command(ChunkedPriceCommand):
     help = 'Refresh price and stock for Firestorm Games rows from the shop product pages.'
     retailer_slug = 'firestorm-games'
     scraper_class = FirestormGamesScraper
+    crash_retries = 5          # a passing database or cache fault must not end the run
 
     def handle(self, *args, **options):
         """Run every chunk; email the owner at once when a real run was blocked or failed."""

@@ -23,6 +23,9 @@ from django.utils import timezone
 from scrapers.models import ScrapeJob
 
 
+CRASH_PAUSE = 30                         # seconds to wait before carrying on after a crash
+
+
 class ChunkedPriceCommand(BaseCommand):
     """Run a one-page-per-product scraper chunk by chunk."""
 
@@ -31,6 +34,7 @@ class ChunkedPriceCommand(BaseCommand):
     default_limit = 0                    # pages per run when --limit is not given (0 = every page)
     default_chunk = 300
     block_cooldown = None                # timedelta to wait after a blocked run, or None for no wait
+    crash_retries = 0                    # crashed chunks to carry on past before giving up
 
     def add_arguments(self, parser):
         """--dry-run, --limit and --chunk."""
@@ -50,7 +54,7 @@ class ChunkedPriceCommand(BaseCommand):
         if waiting:
             self.stdout.write(f'{self.retailer_slug}: {waiting}')
             return
-        done, chunks, failed = set(), 0, 0
+        done, chunks, failed, crashes = set(), 0, 0, 0
         while remaining is None or remaining > 0:
             size = chunk if remaining is None else min(chunk, remaining)
             scraper = self.scraper_class(limit=size, skip=done)
@@ -64,7 +68,13 @@ class ChunkedPriceCommand(BaseCommand):
             try:
                 result = scraper.run(dry_run=dry_run)
             except Exception as exc:
-                raise CommandError(f'{self.retailer_slug} crashed: {exc}')
+                crashes += 1
+                self._close_crashed_job(exc)
+                if crashes > self.crash_retries:
+                    raise CommandError(f'{self.retailer_slug} crashed: {exc}')
+                self.stderr.write(f'{self.retailer_slug}: chunk {chunks} crashed ({exc}); carrying on.')
+                time.sleep(CRASH_PAUSE)
+                continue          # rows not yet saved are still the stalest, so they are read again
             self._report(result, scraper, dry_run)
             if result.status != 'success':
                 failed += 1
@@ -75,6 +85,11 @@ class ChunkedPriceCommand(BaseCommand):
         self.stdout.write(f'{self.retailer_slug}: finished, {chunks} chunk(s), {len(done)} pages.')
         if failed:
             raise CommandError(f'{failed} chunk(s) did not complete cleanly: {self.retailer_slug}')
+
+    def _close_crashed_job(self, exc):
+        """Record a crashed chunk as failed, so it does not stay "running" for ever."""
+        ScrapeJob.objects.filter(retailer__slug=self.retailer_slug, status='running').update(
+            status='failed', errors=f'ABORTED: this batch crashed: {exc}')
 
     def stops_after_failure(self, scraper):
         """Whether a chunk that failed ends the whole run (default: yes)."""
