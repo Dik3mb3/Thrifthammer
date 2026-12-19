@@ -183,7 +183,7 @@
         </div>
 
         <div class="faction-deal-row-pricing">
-          <span class="faction-deal-row-price">${{ deal.min_price|floatformat:"2" }}</span>
+          <span class="faction-deal-row-price">${{ deal.price|floatformat:"2" }}</span>
           {% if deal.discount_pct > 0.5 %}
           <span class="badge badge-green">Save {{ deal.discount_pct|floatformat:"0" }}%</span>
           {% endif %}

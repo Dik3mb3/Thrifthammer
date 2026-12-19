@@ -7,11 +7,12 @@ a quick-stats snapshot, an SEO synopsis, and related blog posts.
 
 from urllib.parse import quote as urlquote
 
-from django.db.models import Min, Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from django.views.generic import DetailView, TemplateView
 
 from blog.models import Post
+from prices.models import CurrentPrice
 from products.models import Category, Faction, Product
 
 # Grand alliance groupings for the Warhammer 40K factions index page.
@@ -96,67 +97,92 @@ class FactionDetailView(DetailView):
     slug_field = 'slug'
     slug_url_kwarg = 'slug'
 
+    def get_queryset(self):
+        """Load the faction together with the category and blog tag the page reads."""
+        return super().get_queryset().select_related('category', 'blog_tag')
+
     def get_context_data(self, **kwargs):
         """Build deals list and related posts for the faction page."""
         context = super().get_context_data(**kwargs)
-        faction = self.object
+        context['deals'] = self._top_deals(self._priced_products(self.object))
+        context['related_posts'] = self._related_posts(self.object)
+        return context
 
-        # ── Top Deals ────────────────────────────────────────────────────────
+    def _priced_products(self, faction):
+        """Return the faction's active products that have an MSRP to compare against."""
         # Include products from the faction itself plus any parent faction
         # (e.g. Emperor's Children page also shows shared CSM kits),
         # and any products whose secondary_factions include this faction
         # (e.g. cross-faction Chaos Daemons units that dual-tag onto a mono-god
         # faction page and vice versa).
         # We use pk__in with a subquery rather than Q(secondary_factions=faction)
-        # directly, to avoid M2M JOIN duplication that would corrupt Min() results.
+        # directly, to avoid an M2M JOIN listing a product twice.
         secondary_pks = Product.objects.filter(secondary_factions=faction).values('pk')
         faction_filter = Q(faction=faction) | Q(pk__in=secondary_pks)
         if faction.parent_faction_id:
-            faction_filter |= Q(faction=faction.parent_faction)
+            faction_filter |= Q(faction=faction.parent_faction_id)
 
-        products_qs = (
+        return list(
             Product.objects
             .filter(faction_filter, is_active=True, msrp__isnull=False, msrp__gt=0)
-            .prefetch_related('current_prices__retailer')
-            .annotate(min_price=Min('current_prices__price'))
-            .filter(min_price__isnull=False)
         )
 
+    def _best_price_rows(self, products):
+        """
+        Map each product pk to the cheapest listing a US visitor can buy now.
+
+        The same rule as the browse and product pages: a US shop, in stock and
+        not marked "not available". The card's price, shop and link all come
+        from this one row, so a pound price can never be shown as dollars.
+        One query for the whole page.
+        """
+        cheapest_row = (
+            CurrentPrice.objects
+            .filter(product=OuterRef('pk'), in_stock=True, not_available=False, price__gt=0)
+            .exclude(retailer__is_uk=True)
+            .exclude(url='')
+            .order_by('price', 'pk')
+            .values('pk')[:1]
+        )
+        row_pks = (
+            Product.objects
+            .filter(pk__in=[product.pk for product in products])
+            .annotate(row_pk=Subquery(cheapest_row))
+            .values('row_pk')
+        )
+        rows = CurrentPrice.objects.filter(pk__in=row_pks).select_related('retailer').order_by()
+        return {row.product_id: row for row in rows}
+
+    def _top_deals(self, products):
+        """Return up to 10 deals, biggest % discount vs MSRP first."""
+        best_rows = self._best_price_rows(products)
         deals = []
-        for product in products_qs:
-            discount_pct = float((1 - product.min_price / product.msrp) * 100)
-            best_price_obj = (
-                product.current_prices
-                .filter(not_available=False)
-                .order_by('price')
-                .first()
-            )
-            if best_price_obj:
+        for product in products:
+            row = best_rows.get(product.pk)
+            if row:
+                discount_pct = float((1 - row.price / product.msrp) * 100)
                 deals.append({
                     'product': product,
-                    'min_price': product.min_price,
+                    'price': row.price,
                     'discount_pct': round(discount_pct, 1),
-                    'retailer': best_price_obj.retailer,
-                    'buy_url': urlquote(best_price_obj.url or '', safe=':/?=#&%+'),
-                    'in_stock': best_price_obj.in_stock,
+                    'retailer': row.retailer,
+                    'buy_url': urlquote(row.url, safe=':/?=#&%+'),
+                    'in_stock': row.in_stock,
                 })
 
         deals.sort(key=lambda x: x['discount_pct'], reverse=True)
-        context['deals'] = deals[:10]
+        return deals[:10]
 
-        # ── Related Blog Posts ────────────────────────────────────────────────
-        related_posts = []
-        if faction.blog_tag:
-            related_posts = list(
-                Post.objects
-                .filter(
-                    status='published',
-                    tags=faction.blog_tag,
-                    published_at__lte=timezone.now(),
-                )
-                .prefetch_related('tags')
-                .order_by('-published_at')[:3]
+    def _related_posts(self, faction):
+        """Return the three newest published posts carrying the faction's blog tag."""
+        if not faction.blog_tag:
+            return []
+        return list(
+            Post.objects
+            .filter(
+                status='published',
+                tags=faction.blog_tag,
+                published_at__lte=timezone.now(),
             )
-        context['related_posts'] = related_posts
-
-        return context
+            .order_by('-published_at')[:3]
+        )
