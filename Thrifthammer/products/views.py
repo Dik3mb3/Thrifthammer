@@ -705,8 +705,23 @@ def product_list(request):
     }
 
     # Cache for 15 minutes — prices update via scrapers, not in real time
+    _trim_page_for_cache(page_obj, product_list_evaluated)
     cache.set(cache_key, ctx, timeout=900)
     return render(request, 'products/product_list.html', ctx)
+
+
+def _trim_page_for_cache(page_obj, page_products):
+    """
+    Leave only the shown products on the paginator before the context is cached.
+
+    Pickling a Paginator pickles its whole queryset, which loads every matching
+    product from the database just to save a copy of one page. The template only
+    needs this page's products and the page counts.
+    """
+    paginator = page_obj.paginator
+    _ = paginator.num_pages  # works out and keeps count and num_pages first
+    page_obj.object_list = page_products
+    paginator.object_list = []
 
 
 def product_detail(request, slug):

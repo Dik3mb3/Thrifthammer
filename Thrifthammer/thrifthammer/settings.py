@@ -104,14 +104,31 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'thrifthammer.wsgi.application'
 
+
+def _disable_postgres_jit(database):
+    """
+    Turn off PostgreSQL's JIT compiler for this app's connections.
+
+    PostgreSQL compiles queries it expects to be expensive before running them.
+    On the browse page the compiling took longer than the query itself (1.8 s
+    with JIT against 0.4 s without, measured 2026-12-19). Query results are the
+    same either way. Other databases do not accept the option and are untouched.
+    """
+    if 'postgresql' not in database.get('ENGINE', ''):
+        return database
+    options = database.setdefault('OPTIONS', {})
+    options['options'] = f"{options.get('options', '')} -c jit=off".strip()
+    return database
+
+
 # Database — Railway provides DATABASE_URL; falls back to SQLite locally.
 # conn_max_age=0 closes connections immediately after each request so that
 # Railway's PostgreSQL connection limit is never exhausted by idle workers.
 DATABASES = {
-    'default': dj_database_url.config(
+    'default': _disable_postgres_jit(dj_database_url.config(
         default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
         conn_max_age=0,
-    )
+    ))
 }
 
 AUTH_PASSWORD_VALIDATORS = [
