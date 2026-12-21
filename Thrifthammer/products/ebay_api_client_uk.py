@@ -42,6 +42,8 @@ from urllib.parse import unquote_plus
 import requests
 from django.conf import settings
 
+from products.ebay_set_rules import is_other_assemble_set
+
 logger = logging.getLogger(__name__)
 
 # ── Browse API endpoints ──────────────────────────────────────────────────────
@@ -1040,6 +1042,10 @@ class EbayBrowseAPIUK:
 
         title_lower = result['title'].lower()
 
+        if is_other_assemble_set(result['title'], product):
+            logger.debug('[ebay-uk] Rejected (another Gundam Assemble set): "%s"', result['title'][:60])
+            return False
+
         # When ebay_search_name is set, validate against that name — it is what
         # was actually sent to eBay, so it is what should appear in the title.
         # Falls back to product.name for products without an override.
@@ -1486,6 +1492,9 @@ class EbayBrowseAPIUK:
         if not result or not result.get('url'):
             reasons.append('missing url')
             return reasons
+
+        if is_other_assemble_set(result['title'], product):
+            reasons.append('another Gundam Assemble set (needs its code, or its set type and number)')
 
         title_lower    = result['title'].lower()
         effective_name = getattr(product, 'ebay_search_name', '') or product.name
