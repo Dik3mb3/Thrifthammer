@@ -104,6 +104,9 @@ class ProductAdmin(admin.ModelAdmin):
         ('Pricing', {
             'fields': ('msrp', 'cheapest_current_price'),
         }),
+        ('Release date alert', {
+            'fields': ('release_date', 'release_alert_sent_on'),
+        }),
         ('Instruction manual (link only)', {
             'fields': ('manual_url', 'manual_source', 'manual_checked_at', 'manual_fail_count'),
         }),

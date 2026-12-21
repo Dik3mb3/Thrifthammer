@@ -450,6 +450,22 @@ class Product(models.Model):
             'Use list_batch_skus to export a SKU list for any tag.'
         ),
     )
+    release_date = models.DateField(
+        null=True, blank=True, db_index=True,
+        help_text=(
+            'Date the product goes on sale. Log it when a pre-order SKU is added: '
+            'on that date send_release_alerts emails the site owner that it has '
+            'officially released. Leave blank when no real date is known.'
+        ),
+    )
+    release_alert_sent_on = models.DateField(
+        null=True, blank=True,
+        help_text=(
+            'Set by send_release_alerts once the release email has gone out, so '
+            'each product is announced once. Set it by hand for products that '
+            'were already on sale when their release date was logged.'
+        ),
+    )
     # Allows soft-deletion: inactive products are hidden from catalog
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
