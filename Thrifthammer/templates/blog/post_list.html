@@ -20,7 +20,7 @@
 
   {% if hero_post or latest_posts or stream_posts %}
 
-  {# ── Full-width hero (most recent post) ── #}
+  {# ── Featured post (most recent): the whole picture, then the title under it ── #}
   {% if hero_post %}
   <a href="{{ hero_post.get_absolute_url }}" class="blog-hero-full" aria-label="{{ hero_post.title }}">
     {% if hero_post.featured_image_url %}
@@ -30,12 +30,11 @@
       class="blog-hero-full-img"
       loading="eager"
       fetchpriority="high"
-      width="1400" height="700"
+      width="1200" height="675"
     >
     {% else %}
     <div class="blog-hero-full-placeholder" aria-hidden="true"></div>
     {% endif %}
-    <div class="blog-hero-full-overlay" aria-hidden="true"></div>
     <div class="blog-hero-full-content">
       {% if hero_post.tags.all %}
       <span class="blog-cat-badge">{{ hero_post.tags.all.0.name }}</span>
