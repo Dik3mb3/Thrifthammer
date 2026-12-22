@@ -180,7 +180,16 @@ CACHES = {
             'django.core.cache.backends.db.DatabaseCache',
         ),
         'LOCATION': os.environ.get('CACHE_LOCATION', 'django_cache'),
-    }
+    },
+    # Its own table, so routine clear_cache runs leave it alone. Only for data fetched from outside
+    # services that pages cannot rebuild from the database (gift guide Amazon and Steam prices).
+    'external': {
+        'BACKEND': os.environ.get(
+            'CACHE_BACKEND',
+            'django.core.cache.backends.db.DatabaseCache',
+        ),
+        'LOCATION': os.environ.get('EXTERNAL_CACHE_LOCATION', 'external_price_cache'),
+    },
 }
 
 # ---------------------------------------------------------------------------

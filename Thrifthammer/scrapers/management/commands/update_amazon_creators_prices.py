@@ -40,6 +40,7 @@ import requests
 from django.core.management.base import BaseCommand
 from django.db import InterfaceError, OperationalError, connection
 
+from blog.gift_prices import refresh_gift_prices
 from prices.models import CurrentPrice
 from products.models import Retailer
 from scrapers.retailers.amazon_creators import AmazonCreatorsClient, extract_asin
@@ -248,6 +249,17 @@ class Command(BaseCommand):
             f'No price: {no_price}  |  Missing from API: {len(missing_from_api)}  |  '
             f'Failed: {failed}'
         ))
+
+        # The gift guide's other Amazon (and Steam) prices ride along with a full run.
+        if not (dry_run or options['sku'] or options['batch_tag'] or options['limit']):
+            self._refresh_gift_guide()
+
+    def _refresh_gift_guide(self):
+        """Refresh gift guide prices; a problem here is reported and never fails the price run."""
+        try:
+            self.stdout.write(f'Gift guide prices cached: {refresh_gift_prices()}')
+        except Exception as exc:  # noqa: BLE001 - the price run above has already succeeded
+            self.stderr.write(self.style.WARNING(f'Gift guide prices not refreshed: {exc}'))
 
     def _save_entry(self, entry, update_fields):
         """

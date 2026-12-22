@@ -208,9 +208,13 @@ class AmazonCreatorsClient:
             asin = item.get('asin')
             if not asin:
                 continue
+            saved, percent = self._extract_saving(item)
             results[asin] = {
                 'price':    self._extract_price(item),
                 'in_stock': self._extract_in_stock(item),
+                'saved':    saved,
+                'off':      percent,
+                'list_price': self._extract_list_price(item),
             }
 
         logger.debug(
@@ -390,6 +394,38 @@ class AmazonCreatorsClient:
 
         except (InvalidOperation, ValueError, TypeError):
             return None
+
+    @staticmethod
+    def _extract_saving(item):
+        """
+        (dollars, percent) Amazon reports against its list or recent price for the listing whose
+        price _extract_price returns, or (None, 0).
+        """
+        for listing in item.get('offersV2', {}).get('listings', []):
+            price = listing.get('price', {})
+            if not AmazonCreatorsClient._is_new_condition(listing) or price.get('money', {}).get('amount') is None:
+                continue
+            saving = price.get('savings') or {}
+            amount = saving.get('money', {}).get('amount')
+            basis = (price.get('savingBasis') or {}).get('savingBasisType')
+            if amount is None or basis not in ('LIST_PRICE', 'WAS_PRICE'):
+                break
+            return Decimal(str(amount)), int(saving.get('percentage') or 0)
+        return None, 0
+
+    @staticmethod
+    def _extract_list_price(item):
+        """The list price (MSRP) Amazon reports for the listing that gets priced, or None."""
+        for listing in item.get('offersV2', {}).get('listings', []):
+            price = listing.get('price', {})
+            if not AmazonCreatorsClient._is_new_condition(listing) or price.get('money', {}).get('amount') is None:
+                continue
+            basis = price.get('savingBasis') or {}
+            amount = basis.get('money', {}).get('amount')
+            if amount is None or basis.get('savingBasisType') != 'LIST_PRICE':
+                return None
+            return Decimal(str(amount))
+        return None
 
     @staticmethod
     def _extract_in_stock(item):

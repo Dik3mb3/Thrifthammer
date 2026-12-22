@@ -86,9 +86,14 @@ def get_price_chart(product, region, current_prices, reference_price):
     return cached['chart']
 
 
-def build_price_chart(product, region, current_prices, reference_price, today=None):
-    """The chart numbers and JSON for one product and region, or None when there is too little history."""
-    events = _load_events(product, region == 'uk')
+def build_price_chart(product, region, current_prices, reference_price, today=None, events=None):
+    """
+    The chart numbers and JSON for one product and region, or None when there is too little history.
+
+    Pass ``events`` (from load_events_for) when building many products, to read history once.
+    """
+    if events is None:
+        events = _load_events(product, region == 'uk')
     if not events:
         return None
     today = today or timezone.now().astimezone(dt_timezone.utc).date()
@@ -122,14 +127,21 @@ def build_price_chart(product, region, current_prices, reference_price, today=No
 
 def _load_events(product, is_uk):
     """Every history reading of this product at this region's retailers, oldest first."""
+    return load_events_for([product.pk], is_uk).get(product.pk, [])
+
+
+def load_events_for(product_ids, is_uk):
+    """{product id: its history readings at this region's retailers, oldest first}, in one query."""
     rows = (
         PriceHistory.objects
-        .filter(product=product, retailer__is_uk=is_uk)
+        .filter(product_id__in=product_ids, retailer__is_uk=is_uk)
         .order_by('recorded_at', 'id')
-        .values_list('retailer_id', 'retailer__name', 'retailer__slug', 'price', 'in_stock', 'recorded_at')
+        .values_list('product_id', 'retailer_id', 'retailer__name', 'retailer__slug', 'price', 'in_stock', 'recorded_at')
     )
-    return [Event(rid, name, slug, price, in_stock, at.astimezone(dt_timezone.utc).date())
-            for rid, name, slug, price, in_stock, at in rows]
+    events = defaultdict(list)
+    for product_id, rid, name, slug, price, in_stock, at in rows.iterator():
+        events[product_id].append(Event(rid, name, slug, price, in_stock, at.astimezone(dt_timezone.utc).date()))
+    return dict(events)
 
 
 def _median_reference(events):

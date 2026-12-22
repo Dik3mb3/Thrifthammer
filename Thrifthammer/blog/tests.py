@@ -392,3 +392,338 @@ class BlackFridayCrawlReadinessTest(TestCase):
         robots = self.client.get('/robots.txt').content.decode()
         self.assertIn('Sitemap: https://thrifthammer.com/sitemap.xml', robots)
         self.assertNotIn('Disallow: /blog', robots)
+
+
+class GiftGuideRowTest(TestCase):
+    """Gift rows show a real price from a real deal, and never a stale or misleading one."""
+
+    def setUp(self):
+        """One kit with offers at several stores, one of them dearer than MSRP."""
+        from decimal import Decimal
+
+        from django.core.cache import caches
+
+        from blog.gift_prices import CACHE_ALIAS
+        from prices.models import CurrentPrice
+        from products.models import Category, Faction, Product, Retailer
+
+        caches[CACHE_ALIAS].clear()          # prices another test cached would show up here
+        category = Category.objects.create(name='Warhammer 40,000', slug='warhammer-40000')
+        faction = Faction.objects.create(name='Necrons', slug='necrons', category=category)
+        self.product = Product.objects.create(
+            name='Necron Combat Patrol', slug='necron-combat-patrol', gw_sku='NC-1', msrp=Decimal('177'),
+            category=category, faction=faction, is_active=True,
+        )
+        for slug, name, price in (('ebay', 'eBay', '133.00'), ('miniswap', 'Miniswap', '140.00'),
+                                  ('amazon', 'Amazon', '300.00')):
+            retailer = Retailer.objects.create(name=name, slug=slug, website=f'https://{slug}.com')
+            CurrentPrice.objects.create(product=self.product, retailer=retailer, price=Decimal(price),
+                                        currency='USD', url=f'https://{slug}.com/item', in_stock=True)
+
+    def _render(self, body):
+        """Run a post body through the same filters, in the same order, as the template."""
+        from django.core.cache import cache
+
+        from blog.templatetags.blog_extras import gift_guide, live_prices, sanitize_html
+
+        cache.clear()
+        return gift_guide(live_prices(sanitize_html(body)))
+
+    def test_kit_row_shows_best_deal_saving_and_filter_values(self):
+        """Cheapest real offer, sponsored link, product page link, saving against MSRP and the army filter."""
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol">Overlord and Warriors.</li></ul>')
+        self.assertIn('data-gg-game="40k"', out)
+        self.assertIn('data-gg-army="necrons"', out)
+        self.assertIn('data-gg-price="133.00"', out)
+        self.assertIn('data-gg-off="25"', out)
+        self.assertIn('data-gg-saved="44.00"', out)
+        self.assertIn('>25% off / $44 saved</span>', out)
+        self.assertIn('href="https://ebay.com/item" target="_blank" rel="noopener noreferrer sponsored">eBay</a>', out)
+        self.assertIn('href="/products/necron-combat-patrol/">Necron Combat Patrol</a>', out)
+
+    def test_a_cheaper_loose_sprue_listing_wins_and_says_so(self):
+        """Every shop competes; a listing still on the sprue is labelled and its affiliate link marked."""
+        from prices.models import CurrentPrice
+
+        CurrentPrice.objects.filter(retailer__slug='miniswap').update(
+            price=40, url='https://miniswap.gg/item?ref=thrifthammer',
+            listing_title='Necron Combat Patrol On Sprue (Miniswap, checked today)',
+        )
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol">Note.</li></ul>')
+        self.assertIn('rel="noopener noreferrer sponsored">Miniswap</a> <span class="gg-label">(on sprue)</span>', out)
+        self.assertIn('data-gg-price="40.00"', out)
+
+    def test_each_list_is_ordered_by_dollars_saved_and_keeps_its_show_all_cut(self):
+        """The bigger saving moves up into the visible rows and the other drops under Show All."""
+        from prices.models import CurrentPrice
+        from products.models import Product, Retailer
+
+        small = Product.objects.create(
+            name='Small Saving', slug='small-saving', gw_sku='SS-1', msrp=20,
+            category=self.product.category, faction=self.product.faction, is_active=True,
+        )
+        CurrentPrice.objects.create(product=small, retailer=Retailer.objects.get(slug='ebay'), price=19,
+                                    currency='USD', url='https://ebay.com/small', in_stock=True)
+        out = self._render('<ul class="gg-list"><li data-gg-product="small-saving">A.</li>'
+                           '<li class="gg-more" data-gg-product="necron-combat-patrol">B.</li></ul>')
+        self.assertLess(out.index('Necron Combat Patrol'), out.index('Small Saving'))
+        self.assertEqual(out.count('gg-row gg-more'), 1)
+        self.assertLess(out.index('Necron Combat Patrol'), out.index('gg-row gg-more'))
+
+    def test_names_carry_no_long_dashes_and_no_line_is_added_under_them(self):
+        """A dash in a product name is rewritten; an empty marker gets no line under the name."""
+        self.product.name = 'Necrons Combat Patrol \u2013 Box'
+        self.product.save()
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol"></li></ul>')
+        self.assertIn('>Necrons Combat Patrol: Box</a>', out)
+        self.assertNotIn('gg-note', out)
+        self.product.name = 'Spearhead: Necrons \u2013 Canoptek'
+        self.product.save()
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol"></li></ul>')
+        self.assertIn('>Spearhead: Necrons (Canoptek)</a>', out)
+
+    def test_no_saving_is_claimed_against_an_estimated_msrp(self):
+        """A description starting *Estimate means the MSRP is a guess, so no saving is printed."""
+        self.product.description = '*Estimate - split from a boxed set.'
+        self.product.save()
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol">Note.</li></ul>')
+        self.assertIn('$133', out)
+        self.assertNotIn('% off', out)
+
+    def test_row_with_only_offers_above_msrp_says_there_is_no_deal(self):
+        """When nothing is at or below MSRP the row links to the product page and prints no price."""
+        from prices.models import CurrentPrice
+
+        CurrentPrice.objects.filter(retailer__slug__in=['ebay', 'miniswap']).delete()
+        out = self._render('<ul><li data-gg-product="necron-combat-patrol">Note.</li></ul>')
+        self.assertIn('No deal in stock right now.', out)
+        self.assertNotIn('data-gg-price', out)
+
+    def test_amazon_row_never_shows_a_price_it_does_not_have(self):
+        """With nothing cached the row says to check Amazon; the link carries our tag."""
+        out = self._render('<ul><li data-gg-asin="B000000001"><strong>Wet Palette</strong> Keeps paint wet.</li></ul>')
+        self.assertIn('Check price on Amazon', out)
+        self.assertIn('https://www.amazon.com/dp/B000000001?tag=', out)
+        self.assertNotIn('$', out)
+
+    def test_amazon_row_shows_a_fresh_price_and_drops_an_old_one(self):
+        """A price cached today is shown; one older than the limit is not."""
+        import time
+
+        from django.core.cache import caches
+
+        from blog.gift_prices import CACHE_ALIAS, CACHE_KEY, MAX_AGE_SECONDS
+        from blog.templatetags.blog_extras import gift_guide
+
+        cache = caches[CACHE_ALIAS]
+
+        body = '<ul><li data-gg-asin="B000000001"><strong>Wet Palette</strong></li></ul>'
+        entry = {'price': '29.99', 'off': 25, 'saved': '10.00', 'at': time.time()}
+        cache.set(CACHE_KEY, {'asin:B000000001': entry})
+        self.assertIn('$29.99', gift_guide(body))
+        self.assertIn('>25% off / $10 saved</span>', gift_guide(body))
+        cache.set(CACHE_KEY, {'asin:B000000001': {'price': '29.99', 'off': 0, 'at': time.time() - MAX_AGE_SECONDS - 5}})
+        self.assertNotIn('$29.99', gift_guide(body))
+
+    def _cache_amazon(self, price, saved=None, list_price=None):
+        """Put one fresh Amazon reading, and optionally a remembered list price, in the cache."""
+        import time
+
+        from django.core.cache import caches
+
+        from blog.gift_prices import CACHE_ALIAS, CACHE_KEY, LIST_KEY
+
+        cache = caches[CACHE_ALIAS]
+        cache.clear()
+        cache.set(CACHE_KEY, {'asin:B000000001': {'price': price, 'off': 0, 'saved': saved, 'at': time.time()}})
+        if list_price:
+            cache.set(LIST_KEY, {'B000000001': list_price}, None)
+
+    def test_amazon_saving_is_measured_against_the_list_price(self):
+        """The marker's MSRP, or the last list price Amazon sent, gives the '% off / $ saved' line."""
+        from blog.templatetags.blog_extras import gift_guide
+
+        self._cache_amazon('30.00')
+        written = gift_guide('<ul><li data-gg-asin="B000000001" data-gg-msrp="40.00"><strong>Figure</strong></li></ul>')
+        self.assertIn('>25% off / $10 saved</span>', written)
+        self._cache_amazon('30.00', list_price='50.00')
+        remembered = gift_guide('<ul><li data-gg-asin="B000000001"><strong>Figure</strong></li></ul>')
+        self.assertIn('>40% off / $20 saved</span>', remembered)
+
+    def test_a_price_far_over_list_is_not_shown_as_a_gift_price(self):
+        """A reseller asking far more than MSRP gets a link and no number."""
+        from blog.templatetags.blog_extras import gift_guide
+
+        self._cache_amazon('90.00')
+        out = gift_guide('<ul><li data-gg-asin="B000000001" data-gg-msrp="40.00"><strong>Figure</strong></li></ul>')
+        self.assertIn('Over list price right now', out)
+        self.assertNotIn('$90', out)
+        self.assertNotIn('data-gg-price', out)
+
+    def test_contents_lines_carry_the_number_of_gifts_in_their_section(self):
+        """The table of contents counts each section's rows."""
+        out = self._render(
+            '<div class="gg-toc"><ul><li><a href="#kits">Kits</a></li></ul></div>'
+            '<div class="gg-section" id="kits"><ul class="gg-list">'
+            '<li data-gg-product="necron-combat-patrol">Note.</li></ul></div>')
+        self.assertIn('<a href="#kits">Kits</a> <span class="gg-toc-count">1</span>', out)
+
+    def test_a_pinned_row_stays_above_bigger_savings(self):
+        """A row marked to lead its list is not pushed down by the savings order."""
+        out = self._render(
+            '<ul class="gg-list"><li data-gg-product="necron-combat-patrol">Saves.</li>'
+            '<li data-gg-pin="1" data-gg-asin="B000TEST01" data-gg-img=""><strong>Pinned Gift</strong></li></ul>')
+        self.assertLess(out.index('Pinned Gift'), out.index('Necron Combat Patrol'))
+
+    def test_a_link_row_shows_the_shop_and_never_a_price(self):
+        """A shop we have no prices for gets a plain link, not marked as paying us."""
+        out = self._render(
+            '<ul class="gg-list"><li data-gg-link="https://shop.example/case" data-gg-store="Case Shop">'
+            '<strong>Metal Case</strong> Holds models.</li></ul>')
+        self.assertIn('See price at Case Shop', out)
+        self.assertIn('href="https://shop.example/case"', out)
+        self.assertNotIn('sponsored', out)
+        self.assertNotIn('gg-price', out)
+
+    def test_a_body_with_no_markers_is_left_alone(self):
+        """Ordinary posts are untouched."""
+        self.assertEqual(self._render('<p>Just words.</p>'), '<p>Just words.</p>')
+
+
+class GiftPriceRefreshTest(TestCase):
+    """The refresh collects ids from posts and caches what the stores answer."""
+
+    def test_amazon_saving_is_only_taken_from_a_list_or_recent_price(self):
+        """Amazon's own saving figures are read; any other basis claims nothing."""
+        from decimal import Decimal
+
+        from scrapers.retailers.amazon_creators import AmazonCreatorsClient
+
+        def item(basis):
+            price = {'money': {'amount': 25.68}, 'savingBasis': {'savingBasisType': basis},
+                     'savings': {'money': {'amount': 19.32}, 'percentage': 43}}
+            return {'offersV2': {'listings': [{'price': price}]}}
+
+        self.assertEqual(AmazonCreatorsClient._extract_saving(item('LIST_PRICE')), (Decimal('19.32'), 43))
+        self.assertEqual(AmazonCreatorsClient._extract_saving(item('LOWEST_PRICE')), (None, 0))
+        self.assertEqual(AmazonCreatorsClient._extract_saving({}), (None, 0))
+
+    def test_only_a_list_price_counts_as_msrp(self):
+        """A recent 'was' price is a saving, never a list price."""
+        from decimal import Decimal
+
+        from scrapers.retailers.amazon_creators import AmazonCreatorsClient
+
+        def item(basis):
+            price = {'money': {'amount': 30}, 'savingBasis': {'savingBasisType': basis, 'money': {'amount': 40}}}
+            return {'offersV2': {'listings': [{'price': price}]}}
+
+        self.assertEqual(AmazonCreatorsClient._extract_list_price(item('LIST_PRICE')), Decimal('40'))
+        self.assertIsNone(AmazonCreatorsClient._extract_list_price(item('WAS_PRICE')))
+        self.assertIsNone(AmazonCreatorsClient._extract_list_price({}))
+
+    def test_list_prices_are_kept_and_a_failed_request_costs_only_its_own_items(self):
+        """A list price outlives the reading that carried it, and one bad request does not stop the rest."""
+        from decimal import Decimal
+        from unittest import mock
+
+        from django.core.cache import caches
+
+        from blog import gift_prices
+
+        caches[gift_prices.CACHE_ALIAS].clear()
+        asins = [f'B0000000{number:02d}' for number in range(12)]
+        first = {asins[0]: {'price': Decimal('30'), 'in_stock': True, 'list_price': Decimal('40')}}
+        with mock.patch.object(gift_prices, 'AmazonCreatorsClient') as client, \
+                mock.patch.object(gift_prices.time, 'sleep'):
+            client.return_value.get_items.side_effect = [gift_prices.requests.ConnectionError('down'), first]
+            entries = gift_prices._amazon_entries(asins[1:] + asins[:1])
+            client.return_value.get_items.side_effect = None
+            client.return_value.get_items.return_value = {asins[0]: {'price': Decimal('30'), 'in_stock': True}}
+            gift_prices._amazon_entries(asins[:1])
+        self.assertIn(f'asin:{asins[0]}', entries)
+        self.assertEqual(gift_prices.load_prices()[1], {asins[0]: '40'})
+
+    def test_refresh_caches_amazon_and_steam_prices(self):
+        """One in-stock Amazon item and one Steam game are priced; an out-of-stock item is not."""
+        from decimal import Decimal
+        from unittest import mock
+
+        from django.core.cache import caches
+
+        from blog import gift_prices
+
+        caches[gift_prices.CACHE_ALIAS].clear()
+        post = _make_post('gift-post')
+        post.body = ('<ul><li data-gg-asin="B000000001">a</li><li data-gg-asin="B000000002">b</li>'
+                     '<li data-gg-steam="42">c</li></ul>')
+        post.save()
+        steam = mock.Mock()
+        steam.json.return_value = {'42': {'data': {'price_overview': {'final': 1499, 'discount_percent': 75}}}}
+        amazon = {'B000000001': {'price': Decimal('10.50'), 'in_stock': True},
+                  'B000000002': {'price': Decimal('9.00'), 'in_stock': False}}
+        with mock.patch.object(gift_prices, 'AmazonCreatorsClient') as client, \
+                mock.patch.object(gift_prices.requests, 'get', return_value=steam):
+            client.return_value.get_items.return_value = amazon
+            self.assertEqual(gift_prices.refresh_gift_prices(), 2)
+        self.assertEqual(gift_prices.current_price('asin', 'B000000001'), (Decimal('10.50'), 0, None))
+        self.assertIsNone(gift_prices.current_price('asin', 'B000000002'))
+        self.assertEqual(gift_prices.current_price('steam', '42')[:2], (Decimal('14.99'), 75))
+
+    @override_settings(CACHES={
+        alias: {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': alias}
+        for alias in ('default', 'external')
+    })
+    def test_clearing_the_cache_keeps_the_gift_prices(self):
+        """The Amazon job and deploys clear the cache; the fetched prices must survive that."""
+        import io
+
+        from django.core.cache import cache, caches
+        from django.core.management import call_command
+
+        from blog.gift_prices import CACHE_ALIAS, CACHE_KEY
+
+        caches[CACHE_ALIAS].set(CACHE_KEY, {'asin:B000000001': {'price': '1.00', 'off': 0, 'at': 0}})
+        cache.set('something_else', 'gone')
+        call_command('clear_cache', stdout=io.StringIO())
+        self.assertIsNotNone(caches[CACHE_ALIAS].get(CACHE_KEY))
+        self.assertIsNone(cache.get('something_else'))
+
+class GiftGuideQueryTest(TestCase):
+    """The guide holds hundreds of rows, so its queries must not grow with them."""
+
+    def test_query_count_does_not_grow_with_the_number_of_rows(self):
+        """One row and four rows cost the same number of queries."""
+        from decimal import Decimal
+
+        from django.core.cache import cache
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from blog.gift_guide import render_gift_guide
+        from products.models import Category, Product
+
+        category = Category.objects.create(name='Warhammer 40,000', slug='warhammer-40000')
+        for number in range(4):
+            Product.objects.create(name=f'Kit {number}', slug=f'kit-{number}', gw_sku=f'K-{number}',
+                                   msrp=Decimal('50'), category=category, is_active=True)
+
+        def _count(rows):
+            body = ''.join(f'<li data-gg-product="kit-{number}">x</li>' for number in range(rows))
+            cache.clear()
+            with CaptureQueriesContext(connection) as queries:
+                render_gift_guide(body)
+            return len(queries)
+
+        self.assertEqual(_count(1), _count(4))
+
+    def test_cached_prices_are_read_once_for_the_whole_page(self):
+        """A page full of Amazon rows asks the price cache once."""
+        from unittest import mock
+
+        from blog import gift_guide
+
+        body = ''.join(f'<li data-gg-asin="B0000000{number:02d}">x</li>' for number in range(20))
+        with mock.patch.object(gift_guide, 'load_prices', return_value=({}, {})) as load:
+            gift_guide.render_gift_guide(body)
+        load.assert_called_once_with()

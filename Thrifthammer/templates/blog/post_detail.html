@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load blog_extras %}
+{% load blog_extras static %}
 
 {% block title %}{{ post.effective_meta_title }}{% if 'ThriftHammer' not in post.effective_meta_title and post.slug != 'warhammer-day-miniatures-ranked-prices' %} | ThriftHammer{% endif %}{% endblock %}
 
@@ -63,9 +63,11 @@
           <span>By <strong class="blog-byline-author">{{ post.author|default:"ThriftHammer" }}</strong></span>
           <span class="blog-byline-sep" aria-hidden="true">·</span>
           <time datetime="{{ post.published_at|date:'Y-m-d' }}">{{ post.published_at|date:"j F Y" }}</time>
-          {% if post.slug == 'warhammer-black-friday-deals' and post.updated_at.date != post.published_at.date %}
+          {% if post.slug == 'warhammer-black-friday-deals' or post.slug == 'warhammer-gift-guide' %}
+          {% if post.updated_at.date != post.published_at.date %}
           <span class="blog-byline-sep" aria-hidden="true">·</span>
           <span>Updated <time datetime="{{ post.updated_at|date:'Y-m-d' }}">{{ post.updated_at|date:"j F Y" }}</time></span>
+          {% endif %}
           {% endif %}
           <span class="blog-byline-sep" aria-hidden="true">·</span>
           <span>{{ post.reading_time }} min read</span>
@@ -95,7 +97,7 @@
 
       {# Article body #}
       <div class="blog-article-body prose">
-        {{ post.body|sanitize_html|live_prices }}
+        {{ post.body|sanitize_html|live_prices|gift_guide }}
       </div>
 
       {# ── Inline newsletter signup ── #}
@@ -577,6 +579,9 @@
   });
 }());
 </script>
+{% endif %}
+{% if 'data-gg-' in post.body %}
+<script src="{% static 'js/gift-guide.js' %}" defer></script>
 {% endif %}
 <script>
 function shareThisPage() {

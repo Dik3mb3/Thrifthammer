@@ -197,3 +197,14 @@ def live_prices(value):
     value = _LIVE_PRICE_RE.sub(_swap_price, value)
     value = _THUMB_RE.sub(_swap_thumb, value)
     return mark_safe(_SAVE_RE.sub(_swap_save, _OFF_RE.sub(_swap_off, value)))
+
+
+@register.filter(is_safe=True)
+def gift_guide(value):
+    """
+    Fill the gift rows of a gift guide post (see blog/gift_guide.py). Apply after sanitize_html.
+    """
+    if not value or 'data-gg-' not in value:
+        return value
+    from blog.gift_guide import render_gift_guide  # imported here because gift_guide imports this module
+    return mark_safe(render_gift_guide(value))
