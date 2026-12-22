@@ -93,10 +93,15 @@ class Command(BaseCommand):
                     self._dry_run(slug, scraper, batch_tag, shard, limit)
                     continue
                 job = scraper.run(batch_tag=batch_tag, **kwargs)
+                book_lines = []
+                if not batch_tag and hasattr(scraper, 'run_books'):
+                    book_lines = scraper.run_books(job, **kwargs)
                 self.stdout.write(self.style.SUCCESS(
                     f'  {slug}: {job.status} — '
                     f'{job.products_found} found, {job.prices_updated} updated'
                 ))
+                for line in book_lines:
+                    self.stdout.write(f'  {line}')
                 if job.errors:
                     self.stderr.write(f'  Errors:\n{job.errors}')
                 if job.status == 'failed':

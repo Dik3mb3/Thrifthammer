@@ -32,7 +32,6 @@ Usage:
 """
 
 import re
-from decimal import Decimal
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -40,14 +39,13 @@ from bs4 import BeautifulSoup
 from scrapers.retailers.gundam_feed import (
     GONE, FeedItem, FeedReadError, GundamFeedScraper, to_price,
 )
-from scrapers.retailers.price_rows import PriceRowsMixin
+from scrapers.retailers.price_rows import UsdPriceVetMixin
 
 BASE_URL = 'https://warpfireminis.com'
 HOSTS = {'warpfireminis.com', 'www.warpfireminis.com'}
 PAGE_SIZE = 100                    # products per category page (the store's own maximum)
 MAX_PAGES = 40                     # safety cap per category
 MAX_LOOKUPS = 300                  # product pages per run for rows no category page showed
-PRICE_RATIO = (Decimal('0.4'), Decimal('1.25'))  # believable price / our MSRP
 HTML_HEADERS = {'Accept': 'text/html'}
 
 # Category pages read every run (checked 2026-12-09: together they list our rows).
@@ -63,7 +61,7 @@ _DOLLARS = re.compile(r'\$\s*([\d,]+\.\d{2})')
 _BUY_WORDS = ('add to cart', 'pre-order', 'preorder')
 
 
-class WarpfireMinisScraper(PriceRowsMixin, GundamFeedScraper):
+class WarpfireMinisScraper(UsdPriceVetMixin, GundamFeedScraper):
     """Refresh Warpfire Minis prices and stock from its category pages."""
 
     retailer_slug = 'warpfire-minis'
@@ -205,18 +203,3 @@ class WarpfireMinisScraper(PriceRowsMixin, GundamFeedScraper):
             self.notes.append(f'[unclear-page] {handle}: price, currency or stock not readable; row left unchanged')
             return None
         return FeedItem(price=price, in_stock=availability == 'instock')
-
-    # ------------------------------------------------------------------
-    # Compare and save
-    # ------------------------------------------------------------------
-
-    def _vet(self, entry, item):
-        """The item, or None (reported) when its price is far from our MSRP for this product."""
-        msrp = entry.product.msrp
-        if item is None or item is GONE or item.price is None or not msrp:
-            return item
-        if not PRICE_RATIO[0] <= item.price / msrp <= PRICE_RATIO[1]:
-            self.notes.append(f'[odd-price] row {entry.id} {entry.product.name[:50]}: ${item.price} '
-                              f'against MSRP ${msrp}; row left unchanged')
-            return None
-        return item

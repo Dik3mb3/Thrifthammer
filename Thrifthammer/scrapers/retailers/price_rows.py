@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 class PriceRowsMixin:
     """Make a GundamFeedScraper read and save prices.CurrentPrice rows."""
 
+    price_model = CurrentPrice                  # the table rows are saved to (books use BookFormatPrice)
+
     def select_entries(self):
         """Our rows for this retailer that have a link and an active product (read only)."""
         return (
@@ -47,9 +49,27 @@ class PriceRowsMixin:
         result.unchanged = len(unchanged)
         if not dry_run:
             # One save per row (not QuerySet.update): saving fires the price signals the site's caches rely on.
-            for entry in CurrentPrice.objects.filter(id__in=unchanged):
+            for entry in self.price_model.objects.filter(id__in=unchanged):
                 entry.last_seen = timezone.now()
                 entry.save(update_fields=['last_seen'])
+
+
+class UsdPriceVetMixin(PriceRowsMixin):
+    """PriceRowsMixin for US stores: a price far from our MSRP is refused (Warpfire and Frontline)."""
+
+    price_ratio = (Decimal('0.4'), Decimal('1.25'))  # believable new price / our msrp
+
+    def _vet(self, entry, item):
+        """The item, or None (reported) when a new price is far from our MSRP for this product."""
+        msrp = entry.product.msrp
+        if item is None or item is GONE or item.price is None or not msrp or item.price == entry.price:
+            return item     # a price we already hold is no reason to keep the stock from updating
+        low, high = self.price_ratio
+        if not low <= item.price / msrp <= high:
+            self.notes.append(f'[odd-price] row {entry.id} {entry.product.name[:50]}: ${item.price} '
+                              f'against MSRP ${msrp}; row left unchanged')
+            return None
+        return item
 
 
 class GbpPriceVetMixin(PriceRowsMixin):

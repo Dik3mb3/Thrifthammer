@@ -15,6 +15,8 @@ Stock detection:
     - Out of stock → button is disabled or absent, OR the page contains
       the text "Out of Stock".
 
+Books (prices.BookFormatPrice) are refreshed after the kits by noble_knight_books.py.
+
 Usage:
     python manage.py run_scrapers noble-knight-games
     python manage.py run_scrapers noble-knight-games --shard 3/7 --limit 500
@@ -52,6 +54,7 @@ from django.utils import timezone
 from prices.models import CurrentPrice
 from products.models import Retailer
 from scrapers.models import ScrapeJob
+from scrapers.retailers.noble_knight_books import NobleKnightBookScraper
 from scrapers.safeguards import RunGuard, finish_run, note_crash, select_slice
 
 logger = logging.getLogger(__name__)
@@ -181,6 +184,26 @@ class NoblekKnightScraper:
 
         finish_run(job, guard, errors, 'nk')
         return job
+
+    def run_books(self, job, shard=None, limit=None):
+        """
+        Refresh the same slice of the book rows after the kits (run_scrapers calls this).
+
+        Skipped when the kit run failed (a block means stop asking). A failed book
+        pass fails the whole job, so a scheduled run shows up as failed. Returns the
+        lines for the log (none when skipped).
+        """
+        books = NobleKnightBookScraper(shard=shard, limit=limit)
+        if job.status == 'failed' or not books.select_entries():
+            return []
+        result = books.run()
+        if result.status != 'success':
+            job.status = 'failed'
+            job.errors = f'{job.errors}\nBooks: {result.reason}'.strip()
+            job.save(update_fields=['status', 'errors'])
+        summary = (f'books: {result.status}, {result.found} of {result.rows} read, '
+                   f'{result.updated} updated, {result.blanked} blanked')
+        return [summary] + books.notes
 
     # -------------------------------------------------------------------------
     # Run helpers
