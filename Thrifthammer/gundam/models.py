@@ -13,6 +13,7 @@ the Gundam-side price model, which mirrors prices.CurrentPrice's shape.
 """
 
 from django.db import models
+from django.utils import timezone
 from django.utils.text import slugify
 
 # Retailers whose country is JP ship from Japan. Their prices go in a separate
@@ -288,3 +289,32 @@ class CurrentPrice(models.Model):
         if self.price is None:
             return f'{self.product.name} @ {self.retailer.name}: no price'
         return f'{self.product.name} @ {self.retailer.name}: ${self.price:.2f}'
+
+
+class PriceHistory(models.Model):
+    """
+    Historical price of a Gundam product at one retailer, one row per real change.
+
+    Mirrors prices.PriceHistory, but points at gundam.Product. Written by
+    gundam/signals.py and never edited, so an average price chart can be built later.
+    """
+
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name='price_history',
+    )
+    retailer = models.ForeignKey(
+        'products.Retailer', on_delete=models.CASCADE, related_name='gundam_price_history',
+    )
+    price = models.DecimalField(max_digits=8, decimal_places=2)
+    in_stock = models.BooleanField(default=True)
+    recorded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-recorded_at']
+        verbose_name_plural = 'price history'
+        indexes = [
+            models.Index(fields=['product', 'retailer', 'recorded_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.product.name} @ {self.retailer.name}: ${self.price:.2f} ({self.recorded_at:%Y-%m-%d})'

@@ -8,7 +8,7 @@ search, filtering, and inline editing support.
 from django.contrib import admin
 from django.utils.html import format_html
 
-from .models import CurrentPrice, PriceHistory
+from .models import BookFormatPriceHistory, CurrentPrice, PriceHistory
 
 
 @admin.register(CurrentPrice)
@@ -63,3 +63,12 @@ class PriceHistoryAdmin(admin.ModelAdmin):
     def has_change_permission(self, request, obj=None):
         """History records are immutable."""
         return False
+
+
+@admin.register(BookFormatPriceHistory)
+class BookFormatPriceHistoryAdmin(PriceHistoryAdmin):
+    """The same read-only view for book format prices."""
+
+    list_display = ('product', 'format', 'retailer', 'price', 'in_stock', 'recorded_at')
+    list_filter = ('format', 'retailer', 'in_stock')
+    readonly_fields = ('product', 'format', 'retailer', 'price', 'in_stock', 'recorded_at')

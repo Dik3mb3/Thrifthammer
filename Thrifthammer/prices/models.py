@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 
 
 class CurrentPrice(models.Model):
@@ -203,3 +204,29 @@ class PriceHistory(models.Model):
 
     def __str__(self):
         return f"{self.product.name} @ {self.retailer.name}: ${self.price:.2f} ({self.recorded_at:%Y-%m-%d})"
+
+
+class BookFormatPriceHistory(models.Model):
+    """Historical price of one book format at one retailer, one row per real change."""
+
+    product = models.ForeignKey(
+        'products.Product', on_delete=models.CASCADE, related_name='book_price_history',
+    )
+    retailer = models.ForeignKey(
+        'products.Retailer', on_delete=models.CASCADE, related_name='book_price_history',
+    )
+    format = models.CharField(max_length=20, choices=BookFormatPrice.FORMAT_CHOICES)
+    price = models.DecimalField(max_digits=8, decimal_places=2)
+    in_stock = models.BooleanField(default=True)
+    recorded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-recorded_at']
+        verbose_name_plural = 'book format price history'
+        indexes = [
+            models.Index(fields=['product', 'format', 'retailer', 'recorded_at']),
+        ]
+
+    def __str__(self):
+        return (f"{self.product.name} ({self.get_format_display()}) @ {self.retailer.name}: "
+                f"{self.price:.2f} ({self.recorded_at:%Y-%m-%d})")

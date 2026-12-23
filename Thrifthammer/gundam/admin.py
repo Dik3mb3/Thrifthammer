@@ -8,7 +8,9 @@ from django.contrib import admin
 from django.db.models import Prefetch
 from django.utils.html import format_html
 
-from .models import CurrentPrice, Product, Series
+from prices.admin import PriceHistoryAdmin
+
+from .models import CurrentPrice, PriceHistory, Product, Series
 
 
 @admin.register(Series)
@@ -112,3 +114,7 @@ class ProductAdmin(admin.ModelAdmin):
             f'${best.price}',
             best.retailer.name,
         )
+
+
+# The same read-only view as the Warhammer price history.
+admin.site.register(PriceHistory, PriceHistoryAdmin)

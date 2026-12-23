@@ -2,8 +2,8 @@
 Price signals for the prices app.
 
 1. Price history (pre_save):
-   Automatically records a PriceHistory snapshot whenever a CurrentPrice row
-   is created or updated with a meaningful change (price moves or stock status
+   Automatically records a PriceHistory snapshot (BookFormatPriceHistory for a
+   BookFormatPrice) whenever a price row is created or updated with a meaningful change (price moves or stock status
    flips).  This powers future price-trend charts without requiring any changes
    to the import commands themselves — every code path that writes a
    CurrentPrice (Octoparse imports, batch-fix waves, eBay scraper, etc.) is
@@ -38,8 +38,7 @@ Price signals for the prices app.
    effectively invalidates every cached list page at once.
 
    BookFormatPrice shares the same bust logic as CurrentPrice (same cache
-   keys, same product) but not the price-history tracking above -- there is
-   no book equivalent of PriceHistory yet.
+   keys, same product). Gundam has its own recorder in gundam/signals.py.
 """
 
 import logging
@@ -51,7 +50,8 @@ from django.dispatch import receiver
 
 from products.list_cache import bump_list_generation
 
-from .models import BookFormatPrice, CurrentPrice, PriceHistory
+from .history import record_price_change
+from .models import BookFormatPrice, BookFormatPriceHistory, CurrentPrice, PriceHistory
 
 logger = logging.getLogger(__name__)
 
@@ -64,42 +64,13 @@ def track_price_history(sender, instance, **kwargs):
     Fires before every CurrentPrice.save(), including those triggered by
     update_or_create, save(update_fields=[...]), and direct saves.
     """
-    # Nothing to chart if the price is unknown / product is not available.
-    if instance.price is None:
-        return
+    record_price_change(PriceHistory, instance, ('product_id', 'retailer_id'))
 
-    if instance.pk:
-        # ── UPDATE path: compare new values against what is in the DB ─────────
-        try:
-            old = CurrentPrice.objects.get(pk=instance.pk)
-        except CurrentPrice.DoesNotExist:
-            # Race condition edge-case — treat as create.
-            PriceHistory.objects.create(
-                product=instance.product,
-                retailer=instance.retailer,
-                price=instance.price,
-                in_stock=instance.in_stock,
-            )
-            return
 
-        price_changed = old.price != instance.price
-        stock_changed = old.in_stock != instance.in_stock
-
-        if price_changed or stock_changed:
-            PriceHistory.objects.create(
-                product=instance.product,
-                retailer=instance.retailer,
-                price=instance.price,
-                in_stock=instance.in_stock,
-            )
-    else:
-        # ── CREATE path: always record initial snapshot ────────────────────────
-        PriceHistory.objects.create(
-            product=instance.product,
-            retailer=instance.retailer,
-            price=instance.price,
-            in_stock=instance.in_stock,
-        )
+@receiver(pre_save, sender=BookFormatPrice)
+def track_book_price_history(sender, instance, **kwargs):
+    """The same for a book, which is priced per format."""
+    record_price_change(BookFormatPriceHistory, instance, ('product_id', 'retailer_id', 'format'))
 
 
 def _bust_product_caches(product_id, slug):
