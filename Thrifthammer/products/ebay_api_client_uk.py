@@ -42,6 +42,7 @@ from urllib.parse import unquote_plus
 import requests
 from django.conf import settings
 
+from products.ebay_rulebooks import find_rulebook_listing, uses_barcode_matching
 from products.ebay_set_rules import is_other_assemble_set
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,12 @@ class EbayBrowseAPIUK:
         if result:
             print(result['price'], result['url'])
     """
+
+    # Read by the rulebook barcode matcher (products/ebay_rulebooks.py).
+    marketplace_id = MARKETPLACE_ID
+    currency = 'GBP'
+    msrp_field = 'msrp_gbp'
+    call_limit = DAILY_CALL_SAFETY_LIMIT
 
     def __init__(self, app_id=None, cert_id=None, use_sandbox=False):
         """
@@ -187,6 +194,11 @@ class EbayBrowseAPIUK:
                 item_id     (str)     — eBay item ID
             or None if no valid listing found.
         """
+        # Codexes and Battletomes with a known ISBN are matched by barcode only,
+        # so an older edition with the same title cannot be picked.
+        if uses_barcode_matching(product):
+            return find_rulebook_listing(self, product)
+
         # Use ebay_search_name_uk if set (UK-specific override), then fall back
         # to ebay_search_name, then product name.  This allows UK and US scrapers
         # to search under different names when eBay UK / US listings use different
