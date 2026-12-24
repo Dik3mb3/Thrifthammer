@@ -92,14 +92,28 @@ class NobleKnightBookScraper(OnePagePerProductMixin, GundamFeedScraper):
         if self.key_from_url(address) != handle:
             self.notes.append(f'[other-page] {handle}: the page answers for a different product; row left unchanged')
             return None
-        offers = self._offers(soup)
-        item = self._new_column(soup) or self._new_offer(offers)
+        item, used_only = self.new_copy(soup)
         if item:
             return item
-        if offers and all(str(o.get('itemCondition', '')).endswith('UsedCondition') for o in offers):
+        if used_only:
             return FeedItem(price=None, in_stock=False)
         self.notes.append(f'[unclear-page] {handle}: no new or used copy could be read; row left unchanged')
         return None
+
+    @classmethod
+    def new_copy(cls, soup):
+        """
+        What a product page says about a new copy, for books and kits alike.
+
+        Returns ``(item, used_only)``: ``item`` is the FeedItem of the new copy (None
+        when the page shows none), ``used_only`` is True when the page's product data
+        lists second-hand copies and nothing else.
+        """
+        offers = cls._offers(soup)
+        item = cls._new_column(soup) or cls._new_offer(offers)
+        used_only = not item and bool(offers) and all(
+            str(o.get('itemCondition', '')).endswith('UsedCondition') for o in offers)
+        return item, used_only
 
     @staticmethod
     def _offers(soup):

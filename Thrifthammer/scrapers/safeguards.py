@@ -36,6 +36,11 @@ MAX_CONSECUTIVE_FAILURES = 8
 MAX_NEW_BLANKS = 10
 MAX_NEW_BLANK_RATIO = 0.10
 
+# A page that lists second-hand copies only is a confirmed answer, unlike a page that
+# showed no price at all, and about one Noble Knight kit in six is like that.  Those
+# rows have their own, higher ceiling (still a ceiling, in case the pages are misread).
+MAX_USED_ONLY_RATIO = 0.35
+
 
 def parse_shard(value):
     """
@@ -94,6 +99,7 @@ class RunGuard:
         self.tripped_reason = ''
         self.priced_checked = 0
         self.blank_candidates = []
+        self.used_only = []
 
     @property
     def tripped(self):
@@ -128,14 +134,23 @@ class RunGuard:
         """True when the number of pending blanks is believable."""
         return len(self.blank_candidates) <= self.allowed_blanks()
 
-    def apply_blanks(self):
-        """Blank every deferred row (price None, out of stock). Returns the count."""
-        for entry, reason in self.blank_candidates:
+    def defer_used_only(self, entry):
+        """Remember a row whose page lists second-hand copies only; nothing is saved yet."""
+        self.used_only.append((entry, 'used copies only'))
+
+    def allowed_used_only(self):
+        """How many previously priced rows this run may blank as used copies only."""
+        return max(self.max_new_blanks, math.ceil(MAX_USED_ONLY_RATIO * self.priced_checked))
+
+    def apply_blanks(self, rows=None):
+        """Blank every deferred row in ``rows`` (price None, out of stock). Returns the count."""
+        rows = self.blank_candidates if rows is None else rows
+        for entry, reason in rows:
             entry.price = None
             entry.in_stock = False
             entry.save(update_fields=['price', 'in_stock', 'last_seen'])
             logger.warning('[guard] blanked %s (%s)', entry.id, reason)
-        return len(self.blank_candidates)
+        return len(rows)
 
 
 def note_crash(guard):
@@ -167,20 +182,21 @@ def finish_run(job, guard, errors, label):
     if guard.tripped:
         status = 'failed'
         errors.append('ABORTED: ' + guard.tripped_reason)
-    elif guard.blank_candidates:
-        if guard.blanks_ok():
-            blanked = guard.apply_blanks()
-        else:
-            status = 'failed'
-            errors.append(
-                'NOT APPLIED: %d prices looked sold out or delisted, more than the %d a '
-                'normal run has, so nothing was blanked'
-                % (len(guard.blank_candidates), guard.allowed_blanks())
-            )
+    else:
+        for rows, allowed, what in (
+                (guard.blank_candidates, guard.allowed_blanks(), 'looked sold out or delisted'),
+                (guard.used_only, guard.allowed_used_only(), 'showed used copies only')):
+            if len(rows) <= allowed:
+                blanked += guard.apply_blanks(rows)
+            else:
+                status = 'failed'
+                errors.append(
+                    'NOT APPLIED: %d prices %s, more than the %d a normal run has, '
+                    'so none of them were blanked' % (len(rows), what, allowed))
     logger.warning(
         '[%s] run summary: %s | rows %d, updated %d, blanked %d, held back %d, problems %d',
         label, status, job.products_found, job.prices_updated, blanked,
-        len(guard.blank_candidates) - blanked, len(errors),
+        len(guard.blank_candidates) + len(guard.used_only) - blanked, len(errors),
     )
     job.status = status
     job.errors = '\n'.join(errors)

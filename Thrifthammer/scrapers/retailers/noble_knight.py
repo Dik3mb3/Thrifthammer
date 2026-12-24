@@ -5,9 +5,11 @@ For each active product that has a Noble Knight URL stored in CurrentPrice,
 fetches the product page directly and extracts the live price.
 
 Price extraction:
-    The price lives in a nested <span class="price"> element as plain text:
+    Only a new copy counts, read the same way as for books (the "MINT/New"
+    column, else the NewCondition offer in the page's product data). A page
+    listing second-hand copies only shows no price.
+    A page with neither falls back to the nested <span class="price"> element:
         <span class="price">Our Price $31.95</span>
-    A single regex captures the dollar amount.
 
 Stock detection:
     - In stock  → page contains an "Add to Cart" button (class "atc")
@@ -93,6 +95,7 @@ _MIN_PAGE_BYTES = 5_000
 # Outcomes of one page fetch (see NoblekKnightScraper._fetch_page).
 _OK = 'ok'                # price and stock read from a product page
 _NO_PRICE = 'no_price'    # a real product page that shows no price
+_USED_ONLY = 'used_only'  # a real product page that lists second-hand copies only
 _NOT_FOUND = 'not_found'  # HTTP 404
 _BLOCKED = 'blocked'      # 403 / 429 / 503, a challenge page or a too-short page
 _ERROR = 'error'          # network failure or any other server error
@@ -252,6 +255,13 @@ class NoblekKnightScraper:
                 guard.defer_blank(entry, reason)
             else:
                 entry.save(update_fields=['last_seen'])
+        elif kind == _USED_ONLY:
+            guard.record_ok(was_priced)
+            logger.warning('[nk] [used-only] %s — second-hand copies only: %s', product.name, entry.url[:80])
+            if was_priced:
+                guard.defer_used_only(entry)
+            else:
+                entry.save(update_fields=['last_seen'])
         elif kind == _NOT_FOUND:
             guard.record_ok()
             errors.append(f'[stale-link] {product.name} ({product.gw_sku}): {entry.url}')
@@ -306,7 +316,7 @@ class NoblekKnightScraper:
         kind, price, in_stock = self._fetch_page(url)
         if kind == _OK:
             return price, in_stock
-        if kind == _NO_PRICE:
+        if kind in (_NO_PRICE, _USED_ONLY):
             return None
         return _FETCH_ERROR
 
@@ -315,8 +325,8 @@ class NoblekKnightScraper:
         GET a Noble Knight product page.
 
         Returns ``(kind, price, in_stock)`` where ``kind`` is one of the
-        module-level outcomes (_OK, _NO_PRICE, _NOT_FOUND, _BLOCKED, _ERROR,
-        _DEAD_LINK); price and in_stock are only meaningful for _OK.
+        module-level outcomes (_OK, _NO_PRICE, _USED_ONLY, _NOT_FOUND, _BLOCKED,
+        _ERROR, _DEAD_LINK); price and in_stock are only meaningful for _OK.
         """
         try:
             response = self.session.get(url, timeout=15)
@@ -378,6 +388,12 @@ class NoblekKnightScraper:
             logger.warning('[nk] Bot-detection challenge detected for %s', url[:80])
             return _BLOCKED, None, False
 
+        item, used_only = NobleKnightBookScraper.new_copy(soup)
+        if item:
+            return _OK, item.price, item.in_stock
+        if used_only:
+            # Second-hand copies only: their price is not what the product costs.
+            return _USED_ONLY, None, False
         price = self._extract_price(soup)
         if price is None:
             # Page loaded cleanly but no price present — confirmed unavailable.

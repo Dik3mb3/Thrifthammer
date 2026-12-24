@@ -7,6 +7,7 @@ they are safe to run with .env pointed at the production database:
     python manage.py shell -c "import unittest; unittest.main(module='scrapers.tests', argv=['x'], exit=False)"
 """
 
+import json
 from decimal import Decimal
 from io import StringIO
 from types import SimpleNamespace
@@ -225,6 +226,29 @@ class NobleKnightFetchTests(SimpleTestCase):
         kind, price, in_stock = self.fetch(FakeResponse(text=nk_page(), url=NK_URL))
         self.assertEqual((kind, price, in_stock), ('ok', Decimal('31.95'), True))
 
+    def copies_page(self, copies, columns=''):
+        """A product page listing ``(condition, price, availability)`` copies, plus its condition columns."""
+        offers = [{'@type': 'Offer', 'price': price, 'itemCondition': f'https://schema.org/{condition}',
+                   'availability': f'https://schema.org/{stock}'} for condition, price, stock in copies]
+        data = json.dumps({'@type': 'Product', 'offers': offers})
+        script = f'<script type="application/ld+json">{data}</script>'
+        return nk_page(price='Our Price $85.00').replace('</body>', f'{script}{columns}</body>')
+
+    def test_new_copy_wins_over_a_used_copy_listed_first(self):
+        page = self.copies_page(
+            [('UsedCondition', '85.00', 'InStock'), ('NewCondition', '52.00', 'InStock')],
+            columns='<div class="col condition-col in_stock">Condition: MINT/New Our Price $52.00</div>')
+        self.assertEqual(self.fetch(FakeResponse(text=page, url=NK_URL)), ('ok', Decimal('52.00'), True))
+
+    def test_used_copies_only_give_no_price(self):
+        page = self.copies_page([('UsedCondition', '85.00', 'InStock')],
+                                columns='<div class="col condition-col in_stock">VG+/NM Our Price $85.00</div>')
+        self.assertEqual(self.fetch(FakeResponse(text=page, url=NK_URL))[0], 'used_only')
+
+    def test_sold_out_new_copy_keeps_its_price_and_is_out_of_stock(self):
+        page = self.copies_page([('NewCondition', '52.00', 'OutOfStock')])
+        self.assertEqual(self.fetch(FakeResponse(text=page, url=NK_URL)), ('ok', Decimal('52.00'), False))
+
     def test_sale_listing_uses_the_new_price(self):
         page = nk_page(price='Was old price: $138.95 New Price $117.95')
         self.assertEqual(self.fetch(FakeResponse(text=page, url=NK_URL))[1], Decimal('117.95'))
@@ -327,6 +351,22 @@ class NobleKnightRunTests(SimpleTestCase):
         self.assertEqual(job.status, 'failed')
         self.assertIn('NOT APPLIED', job.errors)
         self.assertTrue(all(e.price == Decimal('10.00') for e in entries[:40]))
+
+    def test_used_only_rows_are_blanked_above_the_ordinary_limit(self):
+        entries = [FakeEntry('10.00') for _ in range(40)]
+        outcomes = [('used_only', None, False)] * 12 + [self.ok()] * 28
+        job = self.run_scraper(entries, outcomes)
+        self.assertEqual(job.status, 'success')
+        self.assertTrue(all(e.price is None and not e.in_stock for e in entries[:12]))
+        self.assertEqual(entries[12].price, Decimal('20.00'))
+
+    def test_far_too_many_used_only_rows_are_left_alone(self):
+        entries = [FakeEntry('10.00') for _ in range(40)]
+        outcomes = [('used_only', None, False)] * 20 + [self.ok()] * 20
+        job = self.run_scraper(entries, outcomes)
+        self.assertEqual(job.status, 'failed')
+        self.assertIn('used copies only', job.errors)
+        self.assertTrue(all(e.price == Decimal('10.00') for e in entries[:20]))
 
     def test_dead_link_blanks_a_priced_row_and_is_reported(self):
         entries = [FakeEntry('58.95'), FakeEntry('10.00')]
