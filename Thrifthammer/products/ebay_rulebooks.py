@@ -27,7 +27,7 @@ MIN_SHARE_OF_MSRP = Decimal('0.50')
 
 # Used copies listed as new, bundles, card decks and damaged stock.
 REJECTED_TITLE_RE = re.compile(
-    r'\b(pre[\s-]?loved|bundle|lot|cards?|datacards?|damaged|broken|incomplete|partial|loose)\b',
+    r'\b(pre[\s-]?loved|bundle|lot|cards?|datacards?|damaged?|broken|incomplete|partial|loose)\b',
     re.IGNORECASE,
 )
 # Collector's editions carry their own cover and price.

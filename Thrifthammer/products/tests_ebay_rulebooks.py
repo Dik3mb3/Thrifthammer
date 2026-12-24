@@ -91,7 +91,8 @@ class IsbnAndNameTests(SimpleTestCase):
         product = _book()
         self.assertTrue(rulebooks.title_is_acceptable('Blades Of Khorne Battletome (Hardback)', product))
         for title in ('Pre-Loved Blades of Khorne', "Blades of Khorne Collector's Edition",
-                      'Blades of Khorne + Datacards', 'Battletome: Skaven'):
+                      'Blades of Khorne + Datacards', 'Battletome: Skaven',
+                      'Blades of Khorne New Minor Edge Damage', 'Damaged Blades of Khorne'):
             self.assertFalse(rulebooks.title_is_acceptable(title, product), title)
 
     def test_only_rulebooks_with_an_isbn(self):
